@@ -592,6 +592,68 @@ assert.deepStrictEqual(M.onboardAgents({ runtimes: [{ agent: "claude", agent_bas
   { agent: "pohunek-onboard", agent_base: "claude", available: true, supported: true }] }), ["claude"],
   "the automatic-mode profile never runs onboarding itself")
 
+// Managers (board): ids, URL, inert fields and the answer values.
+assert.strictEqual(M.validBoardUrl("http://127.0.0.1:8791"), true)
+assert.strictEqual(M.validBoardUrl("http://localhost:8791/"), true)
+assert.strictEqual(M.validBoardUrl("https://[::1]:9443"), true)
+assert.strictEqual(M.validBoardUrl("http://127.0.0.1:8791/#question=q-1"), false, "no deep link in the base URL")
+assert.strictEqual(M.validBoardUrl("http://example.com:8791"), false, "loopback only")
+assert.strictEqual(M.validBoardUrl("http://user:pw@127.0.0.1:8791"), false, "no credentials")
+assert.strictEqual(M.validBoardUrl("http://127.0.0.1"), false, "a port is required")
+assert.strictEqual(M.validBoardUrl("http://127.0.0.1:99999"), false)
+assert.strictEqual(M.boardBase("http://127.0.0.1:8791/"), "http://127.0.0.1:8791")
+assert.strictEqual(M.boardIdOk("question", "q-1a"), true)
+assert.strictEqual(M.boardIdOk("request", "rq-2b"), true)
+assert.strictEqual(M.boardIdOk("run", "x-3c"), true)
+assert.strictEqual(M.boardIdOk("backlog", "b-4d"), true)
+for (const pair of [["question", "q-1A"], ["request", "r-2b"], ["question", "q-"], ["run", "x-zz"], ["question", "q-1&x=y"], ["question", "q-1 2"]])
+  assert.strictEqual(M.boardIdOk(pair[0], pair[1]), false, pair[1])
+const board = { state: "ok", url: "http://127.0.0.1:8791", items: [
+  { type: "question", id: "q-1a", order: 2, title: "Ship?", detail: "pohunek", body: "<b>bold</b>", grantScope: "", fields: [
+    { name: "lane", label: "Lane", required: true, type: "choice", multiple: false,
+      options: [{ value: "hold", label: "Hold" }, { value: "full", label: "Full", note: "all" }], recommended: "full", why: "because" },
+    { name: "confirm", type: "boolean", required: true },
+    { name: "name", type: "text", required: false, multiline: false, maxLength: 40 },
+    { name: "__proto__", type: "boolean" } ] },
+  { type: "question", id: "q-2b", order: 1, fields: [{ name: "n", type: "number" }] },
+  { type: "question", id: "q-6f", order: 7, grantScope: "repo.push", fields: [{ name: "ok", type: "boolean" }] },
+  { type: "request", id: "rq-3c", order: 3, title: "Review" },
+  { type: "run", id: "x-4d", order: 4, title: "Nightly" },
+  { type: "backlog", id: "b-5e", order: 5, title: "Later" },
+  { type: "question", id: "Q-BAD", order: 6 } ] }
+const brows = M.boardRows(board)
+assert.deepStrictEqual(brows.map(r => r.id), ["q-2b", "q-1a", "rq-3c", "x-4d", "b-5e", "q-6f"], "sorted, malformed id dropped")
+const q1 = brows.find(r => r.id === "q-1a")
+assert.strictEqual(q1.answerable, true)
+assert.strictEqual(q1.fields.length, 3, "unsafe field name dropped")
+assert.strictEqual(q1.fields[0].recommended, 1, "recommended option by value")
+assert.strictEqual(brows.find(r => r.id === "q-2b").answerable, false, "number is not answerable")
+assert.strictEqual(brows.find(r => r.id === "q-6f").answerable, false, "a grant stays on the board")
+assert.strictEqual(brows.find(r => r.id === "rq-3c").answerable, false)
+assert.deepStrictEqual(M.boardInputs(q1), { lane: 1 })
+assert.deepStrictEqual(M.boardValues(q1, { lane: 1, confirm: true, name: "Ok" }), { ok: true, values: { lane: "full", confirm: true, name: "Ok" } })
+assert.deepStrictEqual(M.boardValues(q1, { lane: 0, confirm: false, name: "" }).values, { lane: "hold", confirm: false }, "No is sent, empty optional text omitted")
+assert.strictEqual(M.boardValues(q1, { lane: 1 }).ok, false, "required confirm unfilled")
+assert.strictEqual(M.boardValues(q1, { lane: 1, confirm: true, name: "a\nb" }).reason, "invalid")
+assert.strictEqual(M.boardValues(q1, { lane: 1, confirm: true, name: "x".repeat(41) }).reason, "invalid")
+assert.strictEqual(M.boardValues(q1, { lane: 9, confirm: true }).reason, "invalid")
+assert.strictEqual(M.boardValues(q1, { lane: "1", confirm: true }).reason, "invalid", "a choice is an index, not a string")
+assert.strictEqual(M.boardValues({ answerable: false, fields: [] }, {}).ok, false)
+const bsec = M.boardSection({ state: "ok", url: "http://127.0.0.1:8791/", rows: brows, readAt: 100, more: 2 })
+assert.strictEqual(bsec.kind, "board")
+assert.strictEqual(bsec.count, 6)
+assert.strictEqual(bsec.url, "http://127.0.0.1:8791")
+assert.strictEqual(bsec.stale, false)
+assert.strictEqual(M.boardSection({ state: "unreachable", rows: brows, readAt: 100 }).stale, true)
+assert.strictEqual(M.boardSection({ state: "ok", rows: [] }), null, "an empty board hides the section")
+assert.deepStrictEqual(M.withBoard([{ kind: "needs" }, { kind: "group" }], bsec).map(s => s.kind), ["needs", "board", "group"])
+assert.deepStrictEqual(M.withBoard([{ kind: "group" }], bsec).map(s => s.kind), ["board", "group"])
+assert.deepStrictEqual(M.withBoard([{ kind: "group" }], null).map(s => s.kind), ["group"])
+assert.strictEqual(M.utf8Hex("OK"), "4f4b")
+assert.strictEqual(M.utf8Hex("ě"), "c49b")
+assert.strictEqual(M.utf8Hex("😀"), "f09f9880")
+assert.strictEqual(M.utf8Hex("\ud800"), "efbfbd", "a lone surrogate becomes U+FFFD")
+
 // Optional: a real fetch.py snapshot must build without throwing.
 if (process.argv[2]) {
   const snap = JSON.parse(fs.readFileSync(process.argv[2], "utf8"))

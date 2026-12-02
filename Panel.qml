@@ -47,6 +47,14 @@ Panel {
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
   function t(key, fallback) { return strings.t(key, fallback === undefined ? key : fallback) }
   function stateLabel(state) { return t("state." + state) }
+  function boardColor(item) {
+    if (!item) return root.dim
+    if (item.kind === "question") return root.stateColor("needs")
+    if (item.kind === "run") return root.urgent
+    if (item.kind === "request") return root.stateColor("working")
+    return root.dim
+  }
+  function boardKindLabel(item) { return item ? root.t("board.kind." + item.kind) : "" }
 
   // ------------------------------------------------------------------ state
   property string page: "list"          // list | details | hosts | new
@@ -59,6 +67,7 @@ Panel {
   property int cursor: 0
   property bool cursorActive: false
   property var detailRow: null
+  property var answerItem: null
   property string pickerQuery: ""
 
   readonly property string view: pohunek.layout.view === "state" ? "state" : "groups"
@@ -67,14 +76,25 @@ Panel {
   // a query hit never sits behind a closed parent.
   readonly property var sectionList: Model.sections(visibleRows, view,
     Object.assign({}, pohunek.layout, { searchOpen: root.filters.query.trim() !== "" }))
-  readonly property var items: Model.flatten(sectionList)
+  readonly property var boardSection: pohunek.boardSection
+  // The Managers block sits below the sessions' Needs you section; filters
+  // and the session list keep their own shape.
+  readonly property var blocks: Model.withBoard(sectionList, boardSection)
+  readonly property var items: Model.flatten(blocks)
   readonly property var projectChoices: Model.projects(pohunek.rows, pohunek.layout.recentProjects)
   readonly property var groupChoices: Model.groupNames(pohunek.rows, pohunek.layout)
   readonly property bool multiHost: pohunek.hosts.length >= 2
   readonly property var unreachableHosts: pohunek.hosts.filter(function(h) { return !h.reachable })
 
   function current() { return items.length > 0 ? items[Math.max(0, Math.min(cursor, items.length - 1))] : null }
-  function currentRow() { var c = current(); return c && c.type === "row" ? c.row : null }
+  function currentBlock() {
+    var c = current()
+    return c && c.section && c.section.kind === "board" ? c : null
+  }
+  function currentRow() {
+    var c = current()
+    return c && c.type === "row" && !(c.section && c.section.kind === "board") ? c.row : null
+  }
 
   onItemsChanged: if (cursor >= items.length) cursor = Math.max(0, items.length - 1)
 
@@ -108,14 +128,31 @@ Panel {
   function activate() {
     var c = current()
     if (!c) return
-    if (c.type === "header") { if (c.section.kind !== "needs") pohunek.toggleCollapsed(c.section.id) }
-    else activateRow(c)
+    if (c.type === "header") {
+      if (c.section.kind === "board") pohunek.openBoard(null)
+      else if (c.section.kind !== "needs") pohunek.toggleCollapsed(c.section.id)
+    } else activateRow(c)
+  }
+
+  // A board row answers in place when it can, else opens its page on the
+  // board. The board is never changed from here without the tool's yes.
+  function activateBoard(item) {
+    if (!item) return
+    if (item.answerable === true && item.stale !== true && pohunek.board.state === "ok") root.openAnswer(item)
+    else pohunek.openBoard(item)
+  }
+  function openAnswer(item) {
+    if (!item) return
+    answerItem = item
+    page = "answer"
+    closeSheet()
   }
 
   // A folded parent opens in place on Enter or a click; a leaf attaches.
   // An entry without a row does nothing.
   function activateRow(entry) {
     if (!entry || !entry.row) return
+    if (entry.section && entry.section.kind === "board") { root.activateBoard(entry.row); return }
     if (entry.node && entry.node.collapsed) { pohunek.toggleSub(entry.row); return }
     attachRow(entry.row)
   }
@@ -158,7 +195,7 @@ Panel {
   function back() {
     if (sheet !== "") { closeSheet(); return }
     if (searchOpen) { searchOpen = false; refocus(); return }
-    if (page !== "list") { page = "list"; refocus(); return }
+    if (page !== "list") { page = "list"; answerItem = null; refocus(); return }
     root.close()
   }
 
@@ -192,6 +229,7 @@ Panel {
   }
 
   function sectionTitle(sec) {
+    if (sec.kind === "board") return t("section.board")
     if (sec.kind === "needs") return t("section.needsYou")
     if (sec.kind === "state") return stateLabel(sec.state)
     return sec.inbox ? t("group.inbox") : sec.name
@@ -261,7 +299,7 @@ Panel {
         else if (name === "help" || name === "hosts") root.page = name
         else if (name === "new") root.newSessionFrom(null)
         else if (name === "actions") {
-          var first = root.items.filter(function(i) { return i.type === "row" })[0]
+          var first = root.items.filter(function(i) { return i.type === "row" && !(i.section && i.section.kind === "board") })[0]
           if (first) { root.cursorActive = true; root.cursor = root.items.indexOf(first); root.openSheet("actions", first.row) }
         }
       })
@@ -332,13 +370,17 @@ Panel {
           if (!root.cursorActive) { root.cursorActive = true; return }
           root.moveCursor(dy)
         } else if (dx > 0) {
-          var row = root.currentRow()
-          if (row) root.openSheet("actions", row)
+          var block = root.currentBlock()
+          if (block && block.type === "row") root.openSheet("boardActions", block.row)
+          else {
+            var row = root.currentRow()
+            if (row) root.openSheet("actions", row)
+          }
         } else if (dx < 0) {
           var c = root.current()
           if (!c) return
           if (c.type === "header") {
-            if (!c.section.collapsed && c.section.kind !== "needs") pohunek.toggleCollapsed(c.section.id)
+            if (!c.section.collapsed && c.section.kind !== "needs" && c.section.kind !== "board") pohunek.toggleCollapsed(c.section.id)
           } else {
             root.foldBack(c)
           }
@@ -362,6 +404,7 @@ Panel {
         case "s": root.openSheet("state"); break
         case "p": root.openSheet("project"); break
         case "m": root.openSheet("menu"); break
+        case "b": if (root.boardSection) pohunek.openBoard(null); break
         case "i": if (row) root.showDetails(row); break
         case "d": if (row) { pohunek.diff(row); root.close() } break
         case "o": if (row && row.workUrl) { pohunek.openLink(row); root.close() } break
@@ -718,7 +761,8 @@ Panel {
                 required property int index
                 readonly property int itemIndex: index
                 width: listColumn.width
-                sourceComponent: modelData.type === "header" ? headerDelegate : rowDelegate
+                sourceComponent: modelData.type === "header" ? headerDelegate
+                  : modelData.section && modelData.section.kind === "board" ? boardDelegate : rowDelegate
                 onLoaded: { item.entry = modelData; item.itemIndex = index }
               }
             }
@@ -802,6 +846,9 @@ Panel {
 
       // ===== details page =====
       DetailsPage { anchors.fill: parent; visible: root.page === "details"; row: root.detailRow }
+
+      // ===== board answer page =====
+      AnswerPage { anchors.fill: parent; visible: root.page === "answer"; item: root.answerItem }
 
       // ===== help page =====
       HelpPage { anchors.fill: parent; visible: root.page === "help" }
@@ -998,11 +1045,14 @@ Panel {
       readonly property bool hasCursor: root.cursorActive && root.cursor === itemIndex
       width: parent ? parent.width : 0
       implicitHeight: headerRow.implicitHeight + Style.space(sec && sec.kind === "needs" ? 14 : 18)
-      onClicked: { root.cursor = itemIndex; if (sec && sec.kind !== "needs") pohunek.toggleCollapsed(sec.id) }
+      onClicked: {
+        root.cursor = itemIndex
+        if (sec && sec.kind !== "needs" && sec.kind !== "board") pohunek.toggleCollapsed(sec.id)
+      }
       onRightClicked: if (sec && sec.kind === "group" && !sec.inbox && sec.members === 0) pohunek.removeGroup(sec.name)
 
       Rectangle { anchors.fill: parent; color: header.hasCursor || header.hovered ? root.chipFill : "transparent"; radius: Style.cornerRadius }
-      Rectangle { visible: header.sec && header.sec.kind !== "needs" && header.itemIndex > 0; width: parent.width; height: 1; color: root.hairline }
+      Rectangle { visible: header.sec && header.sec.kind !== "needs" && header.sec.kind !== "board" && header.itemIndex > 0; width: parent.width; height: 1; color: root.hairline }
 
       RowLayout {
         id: headerRow
@@ -1013,7 +1063,7 @@ Panel {
         anchors.rightMargin: Style.space(8)
         spacing: Style.space(10)
         Label {
-          visible: header.sec && header.sec.kind !== "needs"
+          visible: header.sec && header.sec.kind !== "needs" && header.sec.kind !== "board"
           text: header.sec && header.sec.collapsed ? "›" : "⌄"
           font.pixelSize: Style.font.heading
           Layout.preferredWidth: Style.space(14)
@@ -1027,7 +1077,31 @@ Panel {
           color: header.sec && header.sec.kind === "state" ? root.stateColor(header.sec.state) : root.foreground
         }
         Label {
-          visible: header.sec && header.sec.kind !== "needs"
+          visible: header.sec && header.sec.kind === "board" && header.sec.stale && header.sec.readAt > 0
+          text: header.sec ? root.t("board.lastRead").arg(root.ageText(header.sec.readAt)) : ""
+          color: root.dim
+          font.pixelSize: Style.font.caption
+          Layout.maximumWidth: Style.space(120)
+        }
+        Label {
+          visible: header.sec && header.sec.kind === "board" && header.sec.more > 0
+          text: header.sec ? root.t("board.more").arg(Commons.I18n.formatNumber(header.sec.more)) : ""
+          color: root.dim
+          font.pixelSize: Style.font.caption
+        }
+        Chip {
+          visible: header.sec && header.sec.kind === "board" && header.sec.url !== ""
+          text: root.t("board.open") + " ↗"
+          onClicked: pohunek.openBoard(null)
+        }
+        Label {
+          visible: header.sec && header.sec.kind === "board"
+          text: header.sec ? Commons.I18n.formatNumber(header.sec.count) : ""
+          color: root.dim
+          font.pixelSize: Style.font.bodySmall
+        }
+        Label {
+          visible: header.sec && header.sec.kind !== "needs" && header.sec.kind !== "board"
           text: header.sec ? Commons.I18n.formatNumber(header.sec.count) : ""
           color: root.dim
           font.pixelSize: Style.font.bodySmall
@@ -1188,6 +1262,89 @@ Panel {
     }
   }
 
+  Component {
+    id: boardDelegate
+    Clickable {
+      id: boardRow
+      property var entry: null
+      property int itemIndex: -1
+      readonly property var item: entry ? entry.row : null
+      readonly property bool hasCursor: root.cursorActive && root.cursor === itemIndex
+      width: parent ? parent.width : 0
+      implicitHeight: boardCol.implicitHeight + Style.space(16)
+      opacity: boardRow.item && boardRow.item.stale ? 0.45 : 1
+      onClicked: { root.cursor = itemIndex; root.activateBoard(boardRow.item) }
+      onRightClicked: { root.cursor = itemIndex; root.openSheet("boardActions", boardRow.item) }
+
+      Rectangle {
+        anchors.fill: parent
+        radius: Style.cornerRadius
+        color: boardRow.hasCursor ? Style.selectedFillFor(root.foreground, Commons.Color.accent, root.urgent)
+             : boardRow.hovered ? root.chipFill : "transparent"
+      }
+      Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.hairline }
+
+      Rectangle {
+        id: boardDot
+        x: Style.space(6)
+        y: Style.space(10) + (boardTitle.implicitHeight - height) / 2
+        width: Style.space(8); height: width; radius: width / 2
+        color: root.boardColor(boardRow.item)
+      }
+
+      Column {
+        id: boardCol
+        anchors.left: boardDot.right
+        anchors.leftMargin: Style.space(12)
+        anchors.right: boardTrailing.left
+        anchors.rightMargin: Style.space(8)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(1)
+
+        // Board text is inert: plain text, no markup and no payload links.
+        Label {
+          id: boardTitle
+          width: parent.width
+          text: boardRow.item ? (boardRow.item.title || root.boardKindLabel(boardRow.item)) : ""
+          font.pixelSize: Style.font.body
+        }
+        Label {
+          width: parent.width
+          text: {
+            var it = boardRow.item
+            if (!it) return ""
+            var parts = [root.boardKindLabel(it), it.manager]
+            if (it.stale) parts.push(root.t("board.stale"))
+            else if (!it.answerable) parts.push(root.t("board.answerOnBoard"))
+            return parts.filter(function(p) { return p }).join(" · ")
+          }
+          color: root.dim
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      Row {
+        id: boardTrailing
+        anchors.right: parent.right
+        anchors.rightMargin: Style.space(2)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(4)
+        Chip {
+          visible: boardRow.item && boardRow.item.answerable === true && boardRow.item.stale !== true
+          text: root.t("board.answer")
+          onClicked: { root.cursor = boardRow.itemIndex; root.openAnswer(boardRow.item) }
+        }
+        PanelActionButton {
+          iconText: "󰇙"
+          foreground: root.dim
+          hoverColor: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: { root.cursor = boardRow.itemIndex; root.openSheet("boardActions", boardRow.item) }
+        }
+      }
+    }
+  }
+
   // Bottom sheet: one list of options per sheet kind, keyboard and mouse.
   component Sheet: Rectangle {
     id: sheetRoot
@@ -1267,6 +1424,12 @@ Panel {
         out.push({ label: root.confirmAction === "stop" ? root.t("confirm.stop") : root.t("confirm.remove"), destructive: true,
                    run: function() { if (root.confirmAction === "stop") pohunek.stop(row); else pohunek.remove(row); root.closeSheet() } })
         return out
+      case "boardActions":
+        if (!row) return out
+        if (row.answerable === true && row.stale !== true && pohunek.board.state === "ok")
+          out.push({ label: root.t("board.answer"), run: function() { root.openAnswer(row) } })
+        out.push({ label: root.t("board.openThis"), detail: "↗", run: function() { pohunek.openBoard(row); root.closeSheet(); root.close() } })
+        return out
       case "view":
         out.push({ label: root.t("view.groups"), checked: root.view === "groups", run: function() { pohunek.setView("groups"); root.closeSheet() } })
         out.push({ label: root.t("view.state"), checked: root.view === "state", run: function() { pohunek.setView("state"); root.closeSheet() } })
@@ -1275,6 +1438,7 @@ Panel {
         out.push({ label: root.t("action.newSession"), detail: "n", run: function() { root.newSessionFrom(null) } })
         out.push({ label: root.t("menu.newGroup"), run: function() { root.openSheet("newGroup") } })
         out.push({ label: root.t("menu.hosts"), detail: "H", run: function() { root.page = "hosts"; root.closeSheet() } })
+        if (root.boardSection) out.push({ label: root.t("board.open"), detail: "b", run: function() { pohunek.openBoard(null); root.closeSheet(); root.close() } })
         out.push({ label: root.t("menu.assistant"), run: function() { pohunek.assistant(root.filters.host); root.closeSheet(); root.close() } })
         out.push({ label: root.t("menu.refresh"), detail: "r", run: function() { pohunek.refresh(true); root.closeSheet() } })
         out.push({ label: root.t("help.title"), detail: "?", run: function() { root.page = "help"; root.closeSheet() } })
@@ -1314,6 +1478,7 @@ Panel {
         text: {
           switch (root.sheet) {
           case "actions": case "group": case "rename": return root.sheetRow ? root.sheetRow.title : ""
+          case "boardActions": return root.sheetRow ? (root.sheetRow.title || root.boardKindLabel(root.sheetRow)) : ""
           case "confirm": return (root.confirmAction === "stop" ? root.t("confirm.stopQuestion") : root.t("confirm.removeQuestion"))
             .arg(root.sheetRow ? root.sheetRow.title : "")
           case "view": return root.t("view.title")
@@ -1624,6 +1789,195 @@ Panel {
     Loader { sourceComponent: parent.trailing }
   }
 
+  // One board question as a form: single choice, confirm, short text. Board
+  // text is plain (Label is Text.PlainText) and the answer leaves through
+  // tools/hofmistr-answer with its own preview and one yes.
+  component AnswerPage: Item {
+    id: answer
+    property var item: null
+    property var inputs: ({})
+    readonly property var check: Model.boardValues(item, inputs)
+    readonly property bool fresh: item !== null && item.stale !== true && pohunek.board.state === "ok"
+    onItemChanged: inputs = Model.boardInputs(item)
+    onVisibleChanged: if (visible) inputs = Model.boardInputs(item)
+
+    function setInput(name, value) {
+      if (!name) return
+      var next = Object.assign({}, inputs)
+      next[name] = value
+      inputs = next
+    }
+    function selectedNote(field) {
+      var selected = inputs ? inputs[field.name] : undefined
+      if (typeof selected !== "number" || selected < 0 || selected >= field.options.length) return ""
+      return field.options[selected].note || ""
+    }
+
+    ColumnLayout {
+      anchors.fill: parent
+      spacing: 0
+      PageHeader { title: answer.item ? (answer.item.title || root.boardKindLabel(answer.item)) : root.t("board.answerTitle") }
+      Flickable {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        contentHeight: answerCol.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+        Column {
+          id: answerCol
+          width: parent.width
+          spacing: Style.space(8)
+
+          Label {
+            width: parent.width
+            visible: text !== ""
+            text: answer.item ? [root.boardKindLabel(answer.item), answer.item.manager].filter(function(p) { return p }).join(" · ") : ""
+            color: root.dim
+            font.pixelSize: Style.font.bodySmall
+          }
+          Label {
+            width: parent.width
+            visible: text !== ""
+            text: answer.item ? answer.item.body : ""
+            wrapMode: Text.WordWrap
+            elide: Text.ElideNone
+          }
+          Label {
+            width: parent.width
+            visible: answer.item !== null && answer.item.stale === true
+            text: root.t("board.staleLong")
+            color: root.dim
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            elide: Text.ElideNone
+          }
+
+          Repeater {
+            model: answer.item ? answer.item.fields : []
+            Column {
+              id: answerField
+              required property var modelData
+              readonly property var field: modelData
+              width: answerCol.width
+              spacing: Style.space(4)
+
+              Label {
+                width: parent.width
+                text: answerField.field.label + (answerField.field.required ? " *" : "")
+                font.weight: Font.DemiBold
+              }
+              Label {
+                width: parent.width
+                visible: answerField.field.type === "choice" && !!answerField.field.why
+                text: answerField.field.why || ""
+                color: root.dim
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+              }
+
+              Flow {
+                width: parent.width
+                visible: answerField.field.type === "choice"
+                spacing: Style.space(6)
+                Repeater {
+                  model: answerField.field.type === "choice" ? answerField.field.options : []
+                  Chip {
+                    required property var modelData
+                    required property int index
+                    text: modelData.label
+                    selected: answer.inputs[answerField.field.name] === index
+                    onClicked: answer.setInput(answerField.field.name, index)
+                  }
+                }
+              }
+              Label {
+                width: parent.width
+                visible: answerField.field.type === "choice" && answer.selectedNote(answerField.field) !== ""
+                text: answer.selectedNote(answerField.field)
+                color: root.dim
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+              }
+
+              Flow {
+                width: parent.width
+                visible: answerField.field.type === "boolean"
+                spacing: Style.space(6)
+                Chip {
+                  text: root.t("board.yes")
+                  selected: answer.inputs[answerField.field.name] === true
+                  onClicked: answer.setInput(answerField.field.name, true)
+                }
+                Chip {
+                  text: root.t("board.no")
+                  selected: answer.inputs[answerField.field.name] === false
+                  onClicked: answer.setInput(answerField.field.name, false)
+                }
+              }
+
+              TextField {
+                width: parent.width
+                visible: answerField.field.type === "text"
+                text: typeof answer.inputs[answerField.field.name] === "string" ? answer.inputs[answerField.field.name] : ""
+                maximumLength: answerField.field.maxLength > 0 ? answerField.field.maxLength : 100000
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                onTextEdited: answer.setInput(answerField.field.name, text)
+              }
+
+              Label {
+                width: parent.width
+                visible: answerField.field.type === "unsupported"
+                text: root.t("board.answerOnBoard")
+                color: root.dim
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+              }
+            }
+          }
+
+          Label {
+            width: parent.width
+            text: root.t("board.answerHint")
+            color: root.dim
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            elide: Text.ElideNone
+          }
+        }
+      }
+      RowLayout {
+        Layout.fillWidth: true
+        Layout.topMargin: Style.space(8)
+        spacing: Style.space(8)
+        Button {
+          text: root.t("board.openThis")
+          foreground: Commons.Color.accent
+          fontFamily: root.fontFamily
+          onClicked: { pohunek.openBoard(answer.item); root.close() }
+        }
+        Item { Layout.fillWidth: true }
+        Button {
+          text: root.t("board.answer")
+          bordered: true
+          enabled: answer.fresh && answer.check.ok
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: {
+            if (!pohunek.answerBoard(answer.item, answer.inputs)) return
+            root.answerItem = null
+            root.page = "list"
+            root.close()
+          }
+        }
+      }
+    }
+  }
+
   component DetailsPage: Item {
     id: details
     property var row: null
@@ -1772,6 +2126,7 @@ Panel {
         { keys: ["n"], text: root.t("action.newSession") },
         { keys: ["i", "d", "o"], text: root.t("help.rowKeys") },
         { keys: ["e", "g"], text: root.t("help.editKeys") },
+        { keys: ["b"], text: root.t("help.board") },
         { keys: ["H"], text: root.t("menu.hosts") },
         { keys: ["c"], text: root.t("filter.clear") },
         { keys: ["r"], text: root.t("menu.refresh") },

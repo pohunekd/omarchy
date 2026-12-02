@@ -22,6 +22,12 @@ Item {
     var c = String(settings && settings.command !== undefined ? settings.command : "pohunek").trim()
     return /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) ? c.replace(/^~(?=\/)/, Quickshell.env("HOME")) : "pohunek"
   }
+  // The Managers section's boundary: hofmistr owns the board address and the
+  // device token, so only its argv ever carries them.
+  readonly property string hofmistrCommand: {
+    var c = String(settings && settings.hofmistrCommand !== undefined ? settings.hofmistrCommand : "hofmistr").trim()
+    return /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) && c[0] !== "-" ? c.replace(/^~(?=\/)/, Quickshell.env("HOME")) : "hofmistr"
+  }
   readonly property string extraHosts: {
     var raw = String(settings && settings.hosts !== undefined ? settings.hosts : "")
     return raw.split(/[\s,]+/).filter(function(h) { return Model.validHost(h) && h !== "local" }).join(",")
@@ -53,6 +59,12 @@ Item {
   property var previousStates: null
   property int pollCount: 0
   readonly property int reachableHosts: hosts.filter(function(h) { return h.reachable }).length
+
+  // ---- Managers (board) ----
+  // The last good read stays listed, dimmed with its age, while the board
+  // cannot be reached. A missing or unpaired hofmistr hides the section.
+  property var board: ({ state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" })
+  readonly property var boardSection: Model.boardSection(board)
 
   // ---- owner layout (view, collapsed sections, own groups, recent projects) ----
   readonly property string layoutPath: Quickshell.env("HOME") + "/.local/state/omarchy/pohunek-layout.json"
@@ -106,12 +118,16 @@ Item {
   // The helper scripts in tools/, each in Omarchy's floating terminal (the
   // one its own installers use). Only these names, and only arguments that
   // pass toolArgsValid, ever reach the command line.
-  readonly property var tools: ["install-pohunek", "setup-network", "distribute", "add-shortcuts", "doctor", "onboard"]
+  readonly property var tools: ["install-pohunek", "setup-network", "distribute", "add-shortcuts", "doctor", "onboard", "hofmistr-answer"]
   // onboard takes --launch-only, --undo, --mode automatic|guided, --agent
-  // <name> and --command <path>; the others at most one validated SSH target.
-  // No accepted value holds a quote or a space, so single quotes keep each one
-  // a single word.
+  // <name> and --command <path>; hofmistr-answer takes the command path, a
+  // question id and the answer's UTF-8 hex; the others at most one validated
+  // SSH target. No accepted value holds a quote or a space, so single quotes
+  // keep each one a single word.
   function toolArgsValid(name, args) {
+    if (name === "hofmistr-answer")
+      return args.length === 3 && validCommandPath(args[0]) && Model.boardIdOk("question", args[1]) &&
+        /^[0-9a-f]{0,65536}$/.test(args[2])
     if (name !== "onboard") return args.length === 0 || (args.length === 1 && validSshTarget(args[0]))
     for (var i = 0; i < args.length; i++) {
       if (args[i] === "--launch-only" || args[i] === "--undo") continue
@@ -168,7 +184,7 @@ Item {
 
   function refresh(refreshDiscovery) {
     if (fetchProc.running) return
-    var argv = ["python3", "-I", pluginDir + "/fetch.py", "--bin", root.command]
+    var argv = ["python3", "-I", pluginDir + "/fetch.py", "--bin", root.command, "--hofmistr", root.hofmistrCommand]
     if (extraHosts !== "") argv.push("--hosts", extraHosts)
     if (discover) argv.push("--discover")
     if (refreshDiscovery) argv.push("--refresh-discovery")
@@ -179,11 +195,16 @@ Item {
 
   function applySnapshot(out, code) {
     loaded = true
-    if (code === 127) { installed = false; hosts = []; rows = []; counts = Model.summary([], false, 0); return }
+    if (code === 127) {
+      installed = false; hosts = []; rows = []; counts = Model.summary([], false, 0)
+      board = { state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" }
+      return
+    }
     var snap
     try { snap = JSON.parse(out) } catch (e) { return }
     if (!snap || !Array.isArray(snap.hosts)) return
     installed = true
+    var t0 = Date.now()
     if (snap.machines !== undefined) {
       machinesLoaded = true
       machines = Array.isArray(snap.machines) ? snap.machines.filter(function(m) { return m && validSshTarget(m.target) })
@@ -208,10 +229,27 @@ Item {
                   latencyMs: h.latencyMs || 0, count: sessions.length, local: !!h.local,
                   endedOmitted: h.endedOmitted || 0 })
     }
+    // Keep the last good board rows while the board is unreachable; a missing
+    // or unpaired hofmistr clears them so no half-rendered list stays behind.
+    if (snap.board && typeof snap.board === "object") {
+      var b = snap.board
+      var state = ["ok", "missing", "unpaired", "unreachable", "error"].indexOf(b.state) >= 0 ? b.state : "error"
+      if (state === "ok") {
+        board = { state: "ok", url: Model.boardBase(b.url), rows: Model.boardRows(b), more: Number(b.more) || 0,
+                  readAt: t0, error: "", message: "" }
+      } else if (state === "missing" || state === "unpaired") {
+        board = { state: state, url: "", rows: [], more: 0, readAt: 0,
+                  error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
+      } else {
+        board = { state: state, url: board.url, rows: board.rows, more: board.more, readAt: board.readAt,
+                  error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
+      }
+    } else {
+      board = { state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" }
+    }
     for (var t in lastGood) if (!good[t] && lastGood[t]) good[t] = lastGood[t]
     lastGood = good
 
-    var t0 = Date.now()
     var all = []
     for (var m = 0; m < merged.length; m++)
       for (var k = 0; k < merged[m].sessions.length; k++)
@@ -323,6 +361,32 @@ Item {
 
   function openLink(row) {
     if (row && /^https?:\/\/[^\s]+$/.test(row.workUrl || "")) Quickshell.execDetached(["xdg-open", row.workUrl])
+  }
+
+  // The board stays on loopback; a question's deep link is built only from a
+  // validated base URL and a checked question id.
+  function openBoard(item) {
+    var base = Model.boardBase(board.url)
+    if (base === "") return
+    var target = base + "/"
+    if (item && item.kind === "question" && Model.boardIdOk("question", item.id))
+      target = base + "/#question=" + item.id
+    Quickshell.execDetached(["xdg-open", target])
+  }
+
+  // The dialog builds the exact values; the tool shows them once and asks
+  // before hofmistr writes. The values travel as hex, never as shell text.
+  function answerBoard(item, inputs) {
+    if (!item || board.state !== "ok" || item.stale === true) return false
+    var built = Model.boardValues(item, inputs)
+    if (!built.ok) {
+      say(built.reason === "incomplete" ? t("board.incomplete", "Fill in the required fields") : t("board.invalid", "The answer does not fit its field"), true)
+      return false
+    }
+    var hex = Model.utf8Hex(JSON.stringify(built.values))
+    if (hex.length > 65536) { say(t("board.tooLong", "The answer is too long to send from the panel"), true); return false }
+    runTool("hofmistr-answer", [root.hofmistrCommand, item.id, hex])
+    return true
   }
 
   function assistant(host) {

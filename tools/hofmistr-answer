@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Answer one board question through the hofmistr CLI, from the panel's answer
+# form. The panel passes the question id and the answer as UTF-8 hex, so no
+# board or owner text ever reaches this shell line. Shows the exact JSON that
+# will be sent, asks once, and pipes it to hofmistr on stdin.
+#
+# usage: hofmistr-answer <hofmistr-command> <question-id> <utf8-hex-json>
+set -euo pipefail
+
+usage="usage: hofmistr-answer <hofmistr-command> <question-id> <utf8-hex-json>"
+die() { printf 'hofmistr-answer: %s\n' "$1" >&2; exit 2; }
+
+[ "$#" -eq 3 ] || die "$usage"
+bin=$1
+qid=$2
+hex=$3
+[[ $bin =~ ^[A-Za-z0-9._/~+-]{1,256}$ ]] || die "the hofmistr command holds characters this tool cannot run"
+[[ $qid =~ ^q-[0-9a-f]{1,64}$ ]] || die "the question id is malformed"
+[[ $hex =~ ^([0-9a-f]{2})*$ ]] || die "the answer is not hex"
+[ "${#hex}" -le 65536 ] || die "the answer is too long"
+
+# Decode and validate. The preview is JSON with control and non-ASCII
+# characters escaped, so a hostile board value cannot paint the terminal.
+values="$(python3 -I - "$hex" <<'PY'
+import json, sys
+try:
+    doc = json.loads(bytes.fromhex(sys.argv[1]).decode("utf-8"))
+except (ValueError, UnicodeDecodeError):
+    sys.exit(2)
+if not isinstance(doc, dict):
+    sys.exit(2)
+print(json.dumps(doc, ensure_ascii=True, indent=2))
+PY
+)" || die "the answer is not a JSON object"
+
+printf 'Answer to %s:\n%s\n' "$qid" "$values"
+printf 'Send it to the board? [y/N] '
+reply=""
+read -r reply || true
+case $reply in
+  y|Y|yes|YES) ;;
+  *) printf 'Cancelled; nothing was sent.\n'; exit 0 ;;
+esac
+
+printf '%s' "$values" | "$bin" answer --question "$qid" --values - --json

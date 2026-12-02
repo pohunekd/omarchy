@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""A stand-in `hofmistr` CLI with a synthetic board for the Managers section.
+
+Point the widget at it to try the section without a board or a device token:
+
+    omarchy bar set pohunek.sessions hofmistrCommand ~/.config/omarchy/plugins/pohunek.sessions/tools/demo-hofmistr
+
+and back with `omarchy bar set pohunek.sessions hofmistrCommand hofmistr`.
+Every title, manager and option here is made up; none of the owner's sessions
+or questions is read.
+
+The two owner verbs the section calls:
+
+    demo-hofmistr needs --json
+        {"ok": {"url": "http://127.0.0.1:8791", "items": [...]}}
+
+    demo-hofmistr answer --question <q-id> --values - --json
+        reads the answer JSON object on stdin and answers {"ok": {"id": ..., "status": "answered"}}
+
+Optional environment, used by tests:
+
+  DEMO_HOFMISTR_STATE   directory under $TMPDIR for answered question ids, so
+                        an answer takes the row off the next read
+  DEMO_HOFMISTR_LOG     file under $TMPDIR: one JSON line per call
+  DEMO_HOFMISTR_MODE    ok (default), unpaired, unreachable, hostile or no-url
+"""
+import json
+import os
+import re
+import sys
+
+QUESTION_IDS = {"q-1a01", "q-1a02", "q-1a03"}
+MODE = os.environ.get("DEMO_HOFMISTR_MODE", "ok")
+
+
+def log(entry):
+    path = os.environ.get("DEMO_HOFMISTR_LOG", "")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=True) + "\n")
+
+
+def state_path():
+    base = os.environ.get("DEMO_HOFMISTR_STATE", "")
+    return os.path.join(base, "answered.json") if base else ""
+
+
+def answered():
+    path = state_path()
+    if not path:
+        return set()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            doc = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(doc, list):
+        return set()
+    return {qid for qid in doc if isinstance(qid, str) and qid in QUESTION_IDS}
+
+
+def remember(qid):
+    path = state_path()
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    done = sorted(answered() | {qid})
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(done, handle)
+
+
+def field(name, label, kind, required=True, **extra):
+    return {"name": name, "label": label, "type": kind, "required": required, **extra}
+
+
+def items():
+    done = answered()
+    rows = []
+    if "q-1a01" not in done:
+        rows.append({
+            "type": "question", "id": "q-1a01", "order": 10,
+            "title": "Which lane should the sample release take?",
+            "question": {"id": "q-1a01", "title": "Which lane should the sample release take?", "manager": "demo",
+                         "body": "Synthetic question: <b>not markup</b> and no link. Pick the demo lane, confirm the note, name the sample.",
+                         "grant_scope": None, "status": "open"},
+            "schema": {"fields": [
+                field("lane", "Lane", "choice", multiple=False,
+                      options=[{"value": "hold", "label": "Hold", "note": "Keep the sample still"},
+                               {"value": "full", "label": "Full", "note": "Ship the sample"}],
+                      recommended="full", why="The sample already passed its demo gate."),
+                field("confirm", "Confirm the demo note", "boolean"),
+                field("name", "Sample name", "text", required=False, multiline=False, maxLength=40),
+            ]},
+        })
+    if "q-1a02" not in done:
+        rows.append({
+            "type": "question", "id": "q-1a02", "order": 20,
+            "title": "Send the synthetic report to the demo channel?",
+            "question": {"id": "q-1a02", "title": "Send the synthetic report to the demo channel?", "manager": "demo",
+                         "body": "Synthetic confirm: nothing leaves this machine.", "grant_scope": None, "status": "open"},
+            "schema": {"fields": [field("send", "Send it", "boolean")]},
+        })
+    if "q-1a03" not in done:
+        rows.append({
+            "type": "question", "id": "q-1a03", "order": 30,
+            "title": "Name the demo dashboard",
+            "question": {"id": "q-1a03", "title": "Name the demo dashboard", "manager": "demo",
+                         "body": "Synthetic short text: one line, at most 40 characters.", "grant_scope": None, "status": "open"},
+            "schema": {"fields": [field("name", "Dashboard name", "text", multiline=False, maxLength=40)]},
+        })
+    rows.append({"type": "request", "id": "rq-2b01", "order": 40,
+                 "title": "Review the demo pull request",
+                 "request": {"id": "rq-2b01", "title": "Review the demo pull request", "to_manager": "demo"}})
+    rows.append({"type": "run", "id": "x-3c01", "order": 50, "title": "Nightly demo report failed",
+                 "run": {"id": "x-3c01", "status": "failed"}})
+    rows.append({"type": "backlog", "id": "b-4d01", "order": 60, "title": "Park the demo migration",
+                 "item": {"id": "b-4d01", "title": "Park the demo migration", "status": "open"}})
+    return rows
+
+
+def emit(doc, code=0):
+    print(json.dumps(doc, ensure_ascii=True, separators=(",", ":")))
+    return code
+
+
+def fail(code, message, status=2):
+    return emit({"err": {"code": code, "msg": message}}, status)
+
+
+def needs():
+    if MODE == "unpaired":
+        return fail("unauthorized", "the demo device token is not paired", 1)
+    if MODE == "unreachable":
+        return fail("unreachable", "the demo board is not reachable", 1)
+    body = {"items": items()}
+    if MODE != "no-url":
+        body["url"] = "http://127.0.0.1:8791"
+    if MODE == "hostile":
+        body["url"] = "https://example.com/board"
+        body["items"].insert(0, {
+            "type": "question", "id": "q-1a99", "order": 1,
+            "title": "Hostile <script>alert(1)</script> \u202e" + "x" * 400,
+            "question": {"title": "Hostile <script>alert(1)</script> \u202e", "manager": "demo\u0000",
+                         "body": "\u001b[31mred\u001b[0m " + "y" * 5000, "grant_scope": None, "status": "open"},
+            "schema": {"fields": [field("bad", "Bad", "choice", multiple=False,
+                                        options=[{"value": "ok", "label": "Okay\u001b[2J"},
+                                                 {"value": "a\nb", "label": "Newline"}])]},
+        })
+    return emit({"ok": body})
+
+
+def answer(args):
+    qid = ""
+    values = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--question" and i + 1 < len(args):
+            qid = args[i + 1]
+            i += 2
+        elif args[i] == "--values" and i + 1 < len(args):
+            raw = args[i + 1]
+            values = sys.stdin.read() if raw == "-" else raw
+            i += 2
+        elif args[i] == "--json":
+            i += 1
+        else:
+            return fail("usage", "unknown argument")
+    if not re.match(r"^q-[0-9a-f]{1,64}$", qid):
+        return fail("usage", "malformed question id")
+    if values is None:
+        return fail("usage", "missing answer values")
+    try:
+        doc = json.loads(values)
+    except ValueError:
+        return fail("invalid_values", "the answer is not JSON")
+    if not isinstance(doc, dict):
+        return fail("invalid_values", "the answer is not a JSON object")
+    log({"verb": "answer", "question": qid, "values": doc})
+    if qid not in QUESTION_IDS:
+        return fail("not_found", "the demo question is not open", 1)
+    remember(qid)
+    return emit({"ok": {"id": qid, "status": "answered"}})
+
+
+def main():
+    args = sys.argv[1:]
+    log({"verb": args[:2]})
+    if not args or args[0] in ("--help", "-h"):
+        print(__doc__.strip())
+        return 0
+    if args[0] == "needs" and args[1:] == ["--json"]:
+        return needs()
+    if args[0] == "answer":
+        return answer(args[1:])
+    return fail("usage", "usage: demo-hofmistr needs --json | answer --question <id> --values - --json")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

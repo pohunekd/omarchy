@@ -343,6 +343,44 @@ ShellRoot {
       for (var ka = 0; ka < barPanel.sectionList.length; ka++) if (barPanel.sectionList[ka].id === "group:deps") keptAfter = barPanel.sectionList[ka]
       check("direct removal still drops an owned group", keptAfter === null, true)
 
+      console.log("managers")
+      // The board is synthetic: one answerable question (choice, confirm,
+      // short text) and one request the panel only opens on the board.
+      var boardSnapshot = JSON.stringify({ installed: true, board: {
+        state: "ok", url: "http://127.0.0.1:8791", more: 0, items: [
+          { type: "question", id: "q-1a01", order: 1, title: "Synthetic question?", detail: "demo",
+            body: "Plain <b>text</b> stays text", grantScope: "", fields: [
+              { name: "lane", label: "Lane", required: true, type: "choice", multiple: false,
+                options: [{ value: "a", label: "A" }, { value: "b", label: "B" }], recommended: "b", why: "" },
+              { name: "ok", label: "OK", required: true, type: "boolean" },
+              { name: "name", label: "Name", required: false, type: "text", multiline: false, maxLength: 20 } ] },
+          { type: "request", id: "rq-2b01", order: 2, title: "Synthetic request" } ] },
+        hosts: [ { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+                   sessions: [ session("s-m1", { activity: "working" }) ] } ] })
+      svc.applySnapshot(boardSnapshot, 0)
+      check("managers section exists", barPanel.boardSection !== null, true)
+      check("managers lists both rows", barPanel.boardSection ? barPanel.boardSection.count : -1, 2)
+      check("question is answerable in place", barPanel.boardSection ? barPanel.boardSection.nodes[0].row.answerable : false, true)
+      check("request is opened on the board", barPanel.boardSection ? barPanel.boardSection.nodes[1].row.answerable : true, false)
+      check("managers leads while no session waits", barPanel.blocks.length > 0 ? barPanel.blocks[0].kind : "", "board")
+      check("managers header and rows are in the flat list", barPanel.items.filter(function(i) { return i.section && i.section.kind === "board" }).length, 3)
+      barPanel.openAnswer(barPanel.boardSection.nodes[0].row)
+      check("answer page opens", barPanel.page, "answer")
+      check("answer page holds the question", barPanel.answerItem ? barPanel.answerItem.id : "", "q-1a01")
+      barPanel.back()
+      check("answer page backs out to the list", barPanel.page, "list")
+      check("no answer item after backing out", barPanel.answerItem, null)
+      svc.applySnapshot(JSON.stringify({ installed: true, board: { state: "missing" }, hosts: [
+        { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+          sessions: [ session("s-m1", { activity: "working" }) ] } ] }), 0)
+      check("missing hofmistr hides managers", barPanel.boardSection, null)
+      svc.applySnapshot(boardSnapshot, 0)
+      svc.applySnapshot(JSON.stringify({ installed: true, board: { state: "unreachable" }, hosts: [
+        { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+          sessions: [ session("s-m1", { activity: "working" }) ] } ] }), 0)
+      check("an unreachable board keeps its last rows", barPanel.boardSection ? barPanel.boardSection.count : -1, 2)
+      check("the kept rows say they are stale", barPanel.boardSection ? barPanel.boardSection.stale : false, true)
+
       console.log(failures === 0 ? "ALL OK" : failures + " FAILED")
     }
 

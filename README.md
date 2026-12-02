@@ -136,6 +136,31 @@ needs you. This widget puts all of it in the bar you already look at:
 | <img src="docs/new.png" width="260" alt="New session form" /> | <img src="docs/help.png" width="260" alt="Help page" /> | <img src="docs/hosts.png" width="260" alt="Hosts page" /> |
 | **New session.** Host, project, agent, name, branch (a fresh worktree), first prompt. Long lists turn into a fuzzy search select. | **Help** (`?`). Every key in the panel and, most importantly, the ones inside an attached terminal. | **Hosts.** Every pohunek daemon you can reach, the network that carries them, and your Omarchy machines that do not run pohunek yet. |
 
+### Managers
+
+When `hofmistr` is installed and paired with the board, the panel lists the
+board's open questions and attention items in a **Managers** section below the
+sessions' Needs you. A question with a single choice, a confirm or a short text
+is answered in place. Answer opens `tools/hofmistr-answer` in Omarchy's floating
+terminal: it shows the exact JSON that will be sent and asks once before
+`hofmistr answer` writes. A question's board page opens with `xdg-open`, and
+**Open board** (or `b`) opens the board itself.
+
+The board address and the device token stay inside `hofmistr`; the widget never
+reads or stores them. Without `hofmistr`, or without a paired device token, the
+section is absent. When the board cannot be reached, the last list stays visible,
+dimmed and with its age, and answering is switched off.
+
+The section calls two owner verbs of the CLI:
+
+```bash
+hofmistr needs --json                              # {"ok":{"url":"http://127.0.0.1:8791","items":[...]}}
+hofmistr answer --question <q-id> --values - --json  # the answer JSON object on stdin
+```
+
+`hofmistrCommand` points the section at another binary; `tools/demo-hofmistr`
+serves synthetic board data for screenshots and trials.
+
 ### The bar icon
 
 <img src="docs/bar.png" width="300" alt="The bar with the pohunek icon: a cream plate with a cut-out prompt whose cursor is amber, and the number 2" />
@@ -190,7 +215,8 @@ they are:
 | <kbd>n</kbd> | new session | | <kbd>c</kbd> | clear filters |
 | <kbd>i</kbd> <kbd>d</kbd> <kbd>o</kbd> | details, diff, open Work link | | <kbd>H</kbd> | hosts |
 | <kbd>e</kbd> <kbd>g</kbd> | rename, move to group | | <kbd>r</kbd> | refresh |
-| <kbd>?</kbd> | help | | <kbd>Esc</kbd> | back, close |
+| <kbd>b</kbd> | open the board | | <kbd>?</kbd> | help |
+| <kbd>Esc</kbd> | back, close | | | |
 
 Everything works with the mouse as well.
 
@@ -250,6 +276,7 @@ themselves: the widget re-probes the network every ten minutes.
 | `idleThresholdSec` | `300` | an idle agent counts as Idle only after this |
 | `desktopNotifications` | `true` | notify when a session needs you |
 | `command` | `pohunek` | the pohunek CLI |
+| `hofmistrCommand` | `hofmistr` | the hofmistr CLI for the Managers section |
 
 Already using the pohunek desktop companion? Its `~/.config/pohunek/companion.toml`
 `[[hosts]]` and `tray.idle_threshold_secs` are read too.
@@ -270,6 +297,11 @@ IPC for your own bindings: `omarchy-shell pohunek.sessions toggle | newSession |
   when `gh` is signed in, its GitHub build attestation, then hands over to the
   release's own installer, which verifies its MANIFEST. Agent hooks are offered,
   never installed silently.
+- **The board goes through hofmistr.** The Managers section reads
+  `hofmistr needs --json` and answers through `tools/hofmistr-answer`; the
+  device token and board address stay in the CLI. Board text is inert, ids and
+  the loopback URL are checked, and the answer reaches the terminal as hex,
+  never as shell text.
 - **Onboarding asks once.** `tools/onboard` shows the `pohunek setup --dry-run`
   plan, the agent homes for hooks (all unticked) and the assistant package it
   would install when setup cannot (checked against `SHA256SUMS`, the digest in
