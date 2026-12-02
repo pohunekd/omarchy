@@ -142,13 +142,14 @@ Item {
     var list = args === undefined || args === "" ? [] : (Array.isArray(args) ? args : [args])
     if (tools.indexOf(name) < 0 || !/^\/[A-Za-z0-9._\/-]+$/.test(pluginDir) || !toolArgsValid(name, list)) {
       say(t("msg.toolRefused", "%1 did not start: the plugin folder, the command setting or an argument holds characters a terminal command cannot carry").arg(name), true)
-      return
+      return false
     }
     var line
     if (name === "doctor") line = "'" + root.command.replace(/'/g, "") + "' doctor"
     else line = "'" + pluginDir + "/tools/" + name + "'"
     for (var i = 0; i < list.length; i++) line += " '" + list[i] + "'"
     Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", line])
+    return true
   }
 
   // The card runs nothing by itself: it opens tools/onboard, which shows
@@ -385,8 +386,7 @@ Item {
     }
     var hex = Model.utf8Hex(JSON.stringify(built.values))
     if (hex.length > 65536) { say(t("board.tooLong", "The answer is too long to send from the panel"), true); return false }
-    runTool("hofmistr-answer", [root.hofmistrCommand, item.id, hex])
-    return true
+    return runTool("hofmistr-answer", [root.hofmistrCommand, item.id, hex])
   }
 
   function assistant(host) {
