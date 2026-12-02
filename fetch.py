@@ -278,16 +278,6 @@ def board_url(value):
     return f"{parts.scheme}://{shown}:{port}"
 
 
-def board_order(value):
-    if isinstance(value, bool):
-        return 1 << 62
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and 0 < len(value) <= 12 and value.lstrip("-").isdigit():
-        return int(value)
-    return 1 << 62
-
-
 def board_value(value, limit=200):
     """An exact board value: no control or bidi characters, bounded length."""
     return isinstance(value, str) and 0 < len(value) <= limit and FORMAT_CHARS.search(value) is None
@@ -326,7 +316,7 @@ def slim_board_field(raw):
     return field
 
 
-def slim_board_item(raw):
+def slim_board_item(raw, order):
     if not isinstance(raw, dict):
         return None
     kind = raw.get("type")
@@ -336,26 +326,34 @@ def slim_board_item(raw):
         return None
     question = raw.get("question") if isinstance(raw.get("question"), dict) else {}
     request = raw.get("request") if isinstance(raw.get("request"), dict) else {}
+    run = raw.get("run") if isinstance(raw.get("run"), dict) else {}
     item = raw.get("item") if isinstance(raw.get("item"), dict) else {}
-    title = {"question": question.get("title"), "request": request.get("title"),
-             "backlog": item.get("title")}.get(kind)
-    if not isinstance(title, str) or title.strip() == "":
-        title = raw.get("title") if isinstance(raw.get("title"), str) else ""
+    title = body = detail = grant = ""
     fields = []
-    schema = raw.get("schema") if isinstance(raw.get("schema"), dict) else {}
-    listed = schema.get("fields") if isinstance(schema.get("fields"), list) else []
     if kind == "question":
+        title = question.get("title")
+        body = question.get("body")
+        detail = question.get("manager") or raw.get("manager")
+        grant = question.get("grant_scope")
+        schema = raw.get("schema") if isinstance(raw.get("schema"), dict) else {}
+        listed = schema.get("fields") if isinstance(schema.get("fields"), list) else []
         seen = set()
         for entry in listed[:BOARD_MAX_FIELDS]:
             field = slim_board_field(entry)
             if field and field["name"] not in seen:
                 seen.add(field["name"])
                 fields.append(field)
-    return {"type": kind, "id": ident, "order": board_order(raw.get("order")), "title": clean(title, 240),
-            "detail": clean(question.get("manager"), 80),
-            "body": clean(question.get("body"), 4000) if kind == "question" else "",
-            "grantScope": clean(question.get("grant_scope"), 80) if kind == "question" else "",
-            "fields": fields}
+    elif kind == "request":
+        title = request.get("title")
+        detail = request.get("to_manager")
+    elif kind == "run":
+        title = raw.get("title") or run.get("error")
+    elif kind == "backlog":
+        title = item.get("title")
+        detail = item.get("manager")
+    return {"type": kind, "id": ident, "order": order, "title": clean(title, 240),
+            "detail": clean(detail, 80), "body": clean(body, 4000) if kind == "question" else "",
+            "grantScope": clean(grant, 80) if kind == "question" else "", "fields": fields}
 
 
 def board_snapshot(command, timeout):
@@ -375,11 +373,10 @@ def board_snapshot(command, timeout):
     if not isinstance(ok, dict) or not isinstance(ok.get("items"), list):
         return {"state": "error", "error": "invalid_envelope", "message": ""}
     found = []
-    for raw in ok["items"][:BOARD_MAX_ROWS_SCANNED]:
-        entry = slim_board_item(raw)
+    for order, raw in enumerate(ok["items"][:BOARD_MAX_ROWS_SCANNED]):
+        entry = slim_board_item(raw, order)
         if entry:
             found.append(entry)
-    found.sort(key=lambda entry: (entry["order"], entry["id"]))
     return {"state": "ok", "url": board_url(ok.get("url")), "items": found[:BOARD_MAX_ITEMS],
             "more": max(0, len(found) - BOARD_MAX_ITEMS), "error": "", "message": ""}
 

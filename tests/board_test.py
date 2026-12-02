@@ -66,6 +66,8 @@ def main():
               first["fields"][0].get("recommended") == "full", repr(first["fields"][0].get("recommended")))
         check("the text field is one line with its limit",
               (first["fields"][2].get("maxLength"), first["fields"][2].get("multiline")) == (40, False))
+        check("a request keeps the manager it asks", board["items"][3].get("detail") == "demo", repr(board["items"][3].get("detail")))
+        check("a failed run keeps its title", board["items"][4].get("title") == "Nightly demo report failed", repr(board["items"][4].get("title")))
         check("no control characters anywhere", CONTROL.search(json.dumps(snap)) is None)
 
         print("not installed")
@@ -128,6 +130,11 @@ def main():
         check("the preview is JSON-escaped", '"lane": "full"' in result.stdout)
         read = subprocess.run([str(DEMO_HOFMISTR), "needs", "--json"], capture_output=True, text=True, env=env, check=False)
         check("the answered row leaves the list", "q-1a01" not in read.stdout)
+
+        result = subprocess.run([str(ANSWER_TOOL), str(DEMO_HOFMISTR), "q-1a01", values.encode().hex()],
+                                input="y\n", capture_output=True, text=True, timeout=30, env=env, check=False)
+        check("a second answer is refused as answered", result.returncode == 1 and '"code":"answered"' in result.stdout,
+              result.stdout[-300:] + result.stderr[-300:])
 
         result = subprocess.run([str(ANSWER_TOOL), str(DEMO_HOFMISTR), "q-1a02", json.dumps({"send": False}).encode().hex()],
                                 input="n\n", capture_output=True, text=True, timeout=30, env=env, check=False)

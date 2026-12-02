@@ -179,6 +179,8 @@ def answer(args):
     log({"verb": "answer", "question": qid, "values": doc})
     if qid not in QUESTION_IDS:
         return fail("not_found", "the demo question is not open", 1)
+    if qid in answered():
+        return fail("answered", "the demo question was already answered; change it with its etag on the board", 1)
     remember(qid)
     return emit({"ok": {"id": qid, "status": "answered"}})
 
