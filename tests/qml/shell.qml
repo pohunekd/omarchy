@@ -349,7 +349,7 @@ ShellRoot {
       var boardSnapshot = JSON.stringify({ installed: true, board: {
         state: "ok", url: "http://127.0.0.1:8791", more: 0, items: [
           { type: "question", id: "q-1a01", order: 1, title: "Synthetic question?", detail: "demo",
-            body: "Plain <b>text</b> stays text", grantScope: "", fields: [
+            body: "Plain <b>text</b> stays text", bodyClipped: true, grantScope: "", fields: [
               { name: "lane", label: "Lane", required: true, type: "choice", multiple: false,
                 options: [{ value: "a", label: "A" }, { value: "b", label: "B" }], recommended: "b", why: "" },
               { name: "ok", label: "OK", required: true, type: "boolean" },
@@ -367,6 +367,7 @@ ShellRoot {
       barPanel.openAnswer(barPanel.boardSection.nodes[0].row)
       check("answer page opens", barPanel.page, "answer")
       check("answer page holds the question", barPanel.answerItem ? barPanel.answerItem.id : "", "q-1a01")
+      check("a clipped body is flagged before answering", barPanel.answerItem ? barPanel.answerItem.bodyClipped : false, true)
       barPanel.back()
       check("answer page backs out to the list", barPanel.page, "list")
       check("no answer item after backing out", barPanel.answerItem, null)

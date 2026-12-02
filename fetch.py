@@ -329,10 +329,12 @@ def slim_board_item(raw, order):
     run = raw.get("run") if isinstance(raw.get("run"), dict) else {}
     item = raw.get("item") if isinstance(raw.get("item"), dict) else {}
     title = body = detail = grant = ""
+    body_clipped = False
     fields = []
     if kind == "question":
         title = question.get("title")
         body = question.get("body")
+        body_clipped = isinstance(body, str) and len(clean(body, 100000)) > 4000
         detail = question.get("manager") or raw.get("manager")
         grant = question.get("grant_scope")
         schema = raw.get("schema") if isinstance(raw.get("schema"), dict) else {}
@@ -353,6 +355,7 @@ def slim_board_item(raw, order):
         detail = item.get("manager")
     return {"type": kind, "id": ident, "order": order, "title": clean(title, 240),
             "detail": clean(detail, 80), "body": clean(body, 4000) if kind == "question" else "",
+            "bodyClipped": body_clipped,
             "grantScope": clean(grant, 80) if kind == "question" else "", "fields": fields}
 
 

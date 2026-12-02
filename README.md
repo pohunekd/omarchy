@@ -144,7 +144,9 @@ sessions' Needs you. A question with a single choice, a confirm or a short text
 is answered in place. Answer opens `tools/hofmistr-answer` in Omarchy's floating
 terminal: it shows the exact JSON that will be sent and asks once before
 `hofmistr answer` writes. A question's board page opens with `xdg-open`, and
-**Open board** (or `b`) opens the board itself.
+**Open board** (or `b`) opens the board itself. A long question body is marked
+as clipped in the answer page, and a refused answer is shown with the board's
+own message in the terminal.
 
 The board address and the device token stay inside `hofmistr`; the widget never
 reads or stores them. Without `hofmistr`, or without a paired device token, the

@@ -100,6 +100,7 @@ def main():
         if hostile:
             check("the title is clipped", len(hostile.get("title", "")) <= 240)
             check("the body is clipped", len(hostile.get("body", "")) <= 4000)
+            check("a clipped body is marked for the panel", hostile.get("bodyClipped") is True)
             check("a newline option value is dropped",
                   [option.get("value") for option in hostile["fields"][0].get("options", [])] == ["ok"])
         check("no control characters after cleaning", CONTROL.search(json.dumps(snap)) is None)
@@ -135,6 +136,9 @@ def main():
                                 input="y\n", capture_output=True, text=True, timeout=30, env=env, check=False)
         check("a second answer is refused as answered", result.returncode == 1 and '"code":"answered"' in result.stdout,
               result.stdout[-300:] + result.stderr[-300:])
+        check("a refusal names the board's message",
+              "The board refused the answer: answered:" in result.stderr and "already answered" in result.stderr,
+              result.stderr[-300:])
 
         result = subprocess.run([str(ANSWER_TOOL), str(DEMO_HOFMISTR), "q-1a02", json.dumps({"send": False}).encode().hex()],
                                 input="n\n", capture_output=True, text=True, timeout=30, env=env, check=False)

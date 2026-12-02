@@ -1845,6 +1845,15 @@ Panel {
           }
           Label {
             width: parent.width
+            visible: answer.item !== null && answer.item.bodyClipped === true
+            text: root.t("board.bodyLong")
+            color: root.dim
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            elide: Text.ElideNone
+          }
+          Label {
+            width: parent.width
             visible: answer.item !== null && answer.item.stale === true
             text: root.t("board.staleLong")
             color: root.dim
@@ -1927,6 +1936,18 @@ Panel {
                 font.pixelSize: Style.font.body
                 onTextEdited: answer.setInput(answerField.field.name, text)
               }
+              Label {
+                width: parent.width
+                visible: answerField.field.type === "text" && answerField.field.maxLength > 0
+                text: {
+                  var value = answer.inputs[answerField.field.name]
+                  var used = typeof value === "string" ? value.length : 0
+                  return Commons.I18n.formatNumber(used) + " / " + Commons.I18n.formatNumber(answerField.field.maxLength)
+                }
+                color: (typeof answer.inputs[answerField.field.name] === "string" && answer.inputs[answerField.field.name].length > answerField.field.maxLength)
+                       ? root.urgent : root.dim
+                font.pixelSize: Style.font.caption
+              }
 
               Label {
                 width: parent.width
@@ -1940,6 +1961,15 @@ Panel {
             }
           }
 
+          Label {
+            width: parent.width
+            visible: answer.item !== null && answer.fresh && (answer.check.reason === "incomplete" || answer.check.reason === "invalid")
+            text: answer.check.reason === "incomplete" ? root.t("board.incomplete") : root.t("board.invalid")
+            color: root.urgent
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+            elide: Text.ElideNone
+          }
           Label {
             width: parent.width
             text: root.t("board.answerHint")

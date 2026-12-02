@@ -393,6 +393,7 @@ function boardItem(raw) {
     title: clip(raw.title, 240),
     manager: clip(raw.detail, 80),
     body: raw.type === "question" ? clip(raw.body, 4000) : "",
+    bodyClipped: raw.type === "question" && raw.bodyClipped === true,
     grantScope: clip(raw.grantScope, 80),
     fields: fields,
     order: Number(raw.order) || 0,

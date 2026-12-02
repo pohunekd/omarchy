@@ -609,7 +609,7 @@ assert.strictEqual(M.boardIdOk("backlog", "b-4d"), true)
 for (const pair of [["question", "q-1A"], ["request", "r-2b"], ["question", "q-"], ["run", "x-zz"], ["question", "q-1&x=y"], ["question", "q-1 2"]])
   assert.strictEqual(M.boardIdOk(pair[0], pair[1]), false, pair[1])
 const board = { state: "ok", url: "http://127.0.0.1:8791", items: [
-  { type: "question", id: "q-1a", order: 2, title: "Ship?", detail: "pohunek", body: "<b>bold</b>", grantScope: "", fields: [
+  { type: "question", id: "q-1a", order: 2, title: "Ship?", detail: "pohunek", body: "<b>bold</b>", bodyClipped: true, grantScope: "", fields: [
     { name: "lane", label: "Lane", required: true, type: "choice", multiple: false,
       options: [{ value: "hold", label: "Hold" }, { value: "full", label: "Full", note: "all" }], recommended: "full", why: "because" },
     { name: "confirm", type: "boolean", required: true },
@@ -627,6 +627,8 @@ const q1 = brows.find(r => r.id === "q-1a")
 assert.strictEqual(q1.answerable, true)
 assert.strictEqual(q1.fields.length, 3, "unsafe field name dropped")
 assert.strictEqual(q1.fields[0].recommended, 1, "recommended option by value")
+assert.strictEqual(q1.bodyClipped, true, "a clipped body is carried from the snapshot JSON")
+assert.strictEqual(brows.find(r => r.id === "q-2b").bodyClipped, false)
 assert.strictEqual(brows.find(r => r.id === "q-2b").answerable, false, "number is not answerable")
 assert.strictEqual(brows.find(r => r.id === "q-6f").answerable, false, "a grant stays on the board")
 assert.strictEqual(brows.find(r => r.id === "rq-3c").answerable, false)

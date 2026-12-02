@@ -42,4 +42,24 @@ case $reply in
   *) printf 'Cancelled; nothing was sent.\n'; exit 0 ;;
 esac
 
-printf '%s' "$values" | "$bin" answer --question "$qid" --values - --json
+set +e
+reply_json="$(printf '%s' "$values" | "$bin" answer --question "$qid" --values - --json)"
+status=$?
+set -e
+printf '%s\n' "$reply_json"
+if [ "$status" -ne 0 ]; then
+  message="$(printf '%s' "$reply_json" | python3 -I -c '
+import json, sys
+try:
+    err = json.load(sys.stdin).get("err") or {}
+except Exception:
+    sys.exit(0)
+code = err.get("code") or ""
+msg = err.get("msg") or ""
+if msg:
+    print((code + ": " if code else "") + msg)
+' 2>/dev/null || true)"
+  [ -n "$message" ] || message="exit status $status"
+  printf 'The board refused the answer: %s\n' "$message" >&2
+fi
+exit "$status"
