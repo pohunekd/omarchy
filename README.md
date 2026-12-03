@@ -149,8 +149,8 @@ as clipped in the answer page, and a refused answer is shown with the board's
 own message in the terminal.
 
 The board address and the owner socket stay inside `hofmistr`; the widget never
-reads or stores them. Without `hofmistr`, or when the board belongs to another
-user (its socket refuses this one), the section is absent. When the board cannot
+reads or stores them. Without `hofmistr`, or when the CLI reports the owner
+socket as another user's, the section is absent. When the board cannot
 be reached at all, the last list stays visible, dimmed and with its age, and
 answering is switched off; beside the age the header keeps the CLI's own reason,
 and the board read is given the CLI's own budget, so a busy board is not
