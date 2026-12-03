@@ -1083,6 +1083,17 @@ Panel {
           font.pixelSize: Style.font.caption
           Layout.maximumWidth: Style.space(120)
         }
+        // Why the last read is stale, in the CLI's own words (the code when it
+        // printed none): an unreachable board, or a socket of another user.
+        Label {
+          readonly property string why: pohunek.board.message || pohunek.board.error
+          visible: header.sec && header.sec.kind === "board" && header.sec.stale && why !== ""
+          text: why
+          color: root.dim
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+          Layout.maximumWidth: Style.space(200)
+        }
         Label {
           visible: header.sec && header.sec.kind === "board" && header.sec.more > 0
           text: header.sec ? root.t("board.more").arg(Commons.I18n.formatNumber(header.sec.more)) : ""
