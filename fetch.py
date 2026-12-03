@@ -317,7 +317,10 @@ def slim_board_field(raw):
             field["type"] = "choice"
             field["multiple"] = raw.get("multiple") is True
             field["options"] = options
-            field["recommended"] = clean(raw.get("recommended"), 200)
+            # A recommendation must match an option value exactly, so it is not
+            # cleaned (the board's own token rules apply instead).
+            recommended = raw.get("recommended")
+            field["recommended"] = recommended if board_value(recommended) else ""
             field["why"] = clean(raw.get("why"), 300)
     return field
 
@@ -334,8 +337,15 @@ def slim_board_item(raw, order):
     request = raw.get("request") if isinstance(raw.get("request"), dict) else {}
     run = raw.get("run") if isinstance(raw.get("run"), dict) else {}
     item = raw.get("item") if isinstance(raw.get("item"), dict) else {}
+    # The words below come from the nested row while the answer goes to the
+    # outer id: a board whose nested id disagrees could show one question and
+    # answer another, so the row is dropped instead.
+    for nested in (question, request, run, item):
+        if "id" in nested and nested["id"] != ident:
+            return None
     title = body = detail = grant = ""
     body_clipped = False
+    fields_complete = True
     fields = []
     if kind == "question":
         title = question.get("title")
@@ -351,6 +361,10 @@ def slim_board_item(raw, order):
             if field and field["name"] not in seen:
                 seen.add(field["name"])
                 fields.append(field)
+            else:
+                fields_complete = False
+        if len(listed) > BOARD_MAX_FIELDS:
+            fields_complete = False
     elif kind == "request":
         title = request.get("title")
         detail = request.get("to_manager")
@@ -362,7 +376,8 @@ def slim_board_item(raw, order):
     return {"type": kind, "id": ident, "order": order, "title": clean(title, 240),
             "detail": clean(detail, 80), "body": clean(body, 4000) if kind == "question" else "",
             "bodyClipped": body_clipped,
-            "grantScope": clean(grant, 80) if kind == "question" else "", "fields": fields}
+            "grantScope": clean(grant, 80) if kind == "question" else "", "fields": fields,
+            "fieldsComplete": fields_complete}
 
 
 def board_snapshot(command, timeout):
@@ -401,7 +416,7 @@ def main():
     parser.add_argument("--refresh-discovery", action="store_true", help="re-probe the overlay instead of the cache")
     parser.add_argument("--timeout", type=float, default=8.0)
     parser.add_argument("--board-timeout", type=float, default=0.0,
-                        help="seconds the board read may take (default: the CLI's own budget and a margin)")
+                        help="budget in seconds for the board read (default: the CLI's own budget and a margin)")
     parser.add_argument("--machines", action="store_true", help="include herdr machines and the overlay")
     parser.add_argument("--form", default="", help="print agents and projects of one host instead")
     args = parser.parse_args()
@@ -447,7 +462,7 @@ def main():
         hosts[0]["label"] = clean(os.uname().nodename.split(".")[0], 40) or "local"
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(hosts) + 1)) as pool:
-        board_timeout = max(args.timeout, args.board_timeout or BOARD_READ_TIMEOUT_S)
+        board_timeout = args.board_timeout or max(args.timeout, BOARD_READ_TIMEOUT_S)
         board_future = None if args.no_board else pool.submit(board_snapshot, args.hofmistr, board_timeout)
         results = list(pool.map(lambda h: fetch_host(binary, h, args.timeout), hosts))
         board = board_future.result() if board_future else {"state": "missing"}

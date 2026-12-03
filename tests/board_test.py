@@ -78,7 +78,7 @@ def main():
         snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "unauthorized"})
         check("a socket this user may not open hides the section",
               snap.get("board", {}).get("state") == "unauthorized", repr(snap.get("board", {}).get("state")))
-        check("no half list", board.get("items") or [], [])
+        check("no half list", "items" not in snap.get("board", {}), repr(snap.get("board")))
 
         print("unreachable")
         snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "unreachable"})
@@ -202,6 +202,45 @@ def main():
         check("the read stops at the row cap", len(board.get("items", [])) == 200,
               repr(len(board.get("items", []))))
         check("and counts what it left out", board.get("more") == 5, repr(board.get("more")))
+
+        print("a board that disagrees with itself")
+        liar = tmp / "liar-hofmistr"
+        stub(liar, "import json\n"
+                   "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8795', 'items': [\n"
+                   "  {'type': 'question', 'id': 'q-5e01', 'order': '0:a:q-5e01',\n"
+                   "   'question': {'id': 'q-5e02', 'title': 'Another question'}, 'schema': {'fields': []}},\n"
+                   "  {'type': 'run', 'id': 'x-5e03', 'title': 'Nightly report',\n"
+                   "   'run': {'id': 'x-5e03', 'status': 'failed'}}]}}))\n")
+        board = run_fetch(home, "--hofmistr", str(liar)).get("board", {})
+        check("a row whose nested id disagrees is dropped",
+              [row.get("id") for row in board.get("items", [])] == ["x-5e03"], repr(board.get("items")))
+
+        print("a board that hides a field")
+        hidden = tmp / "hidden-hofmistr"
+        stub(hidden, "import json\n"
+                     "fields = [{'name': 'ok', 'type': 'boolean'},\n"
+                     "          {'name': 'bad name', 'type': 'boolean'}]\n"
+                     "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8796', 'items': [\n"
+                     "  {'type': 'question', 'id': 'q-6f01', 'order': '0:a:q-6f01',\n"
+                     "   'question': {'id': 'q-6f01', 'title': 'Ship it?'}, 'schema': {'fields': fields}}]}}))\n")
+        board = run_fetch(home, "--hofmistr", str(hidden)).get("board", {})
+        row = (board.get("items") or [{}])[0]
+        check("a field it cannot read is not silently dropped",
+              (row.get("fieldsComplete"), [field.get("name") for field in row.get("fields", [])]) == (False, ["ok"]),
+              repr((row.get("fieldsComplete"), row.get("fields"))))
+
+        print("a recommendation that is not a word")
+        note = tmp / "note-hofmistr"
+        stub(note, "import json\n"
+                   "fields = [{'name': 'lane', 'type': 'choice', 'recommended': 'two words',\n"
+                   "           'options': [{'value': 'two words', 'label': 'Two words'}]}]\n"
+                   "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8797', 'items': [\n"
+                   "  {'type': 'question', 'id': 'q-7a01', 'order': '0:a:q-7a01',\n"
+                   "   'question': {'id': 'q-7a01', 'title': 'Pick a lane'}, 'schema': {'fields': fields}}]}}))\n")
+        board = run_fetch(home, "--hofmistr", str(note)).get("board", {})
+        field = ((board.get("items") or [{}])[0].get("fields") or [{}])[0]
+        check("a recommendation keeps its exact value", field.get("recommended") == "two words",
+              repr(field.get("recommended")))
 
         print("a board that never answers")
         hung = tmp / "hung-hofmistr"

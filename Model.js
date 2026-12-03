@@ -396,12 +396,15 @@ function boardItem(raw) {
     bodyClipped: raw.type === "question" && raw.bodyClipped === true,
     grantScope: clip(raw.grantScope, 80),
     fields: fields,
+    // A field the board declared but this build could not read makes the row
+    // unanswerable: the panel would otherwise send a form the board never saw.
+    fieldsComplete: raw.fieldsComplete !== false,
     order: Number(raw.order) || 0,
     stale: false,
     answerable: false
   }
   item.answerable = item.kind === "question" && item.grantScope === "" && item.fields.length > 0 &&
-    item.fields.every(function(field) { return field.type !== "unsupported" })
+    item.fieldsComplete && item.fields.every(function(field) { return field.type !== "unsupported" })
   return item
 }
 
