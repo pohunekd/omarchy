@@ -192,6 +192,17 @@ def main():
         check("with no rows and no error", board.get("items") == [] and board.get("message") == "",
               repr((board.get("items"), board.get("message"))))
 
+        print("a board with more rows than the section shows")
+        many = tmp / "many-hofmistr"
+        stub(many, "import json\n"
+                   "items = [{'type': 'run', 'id': 'x-%04x' % n, 'title': 'Report %d' % n,\n"
+                   "          'run': {'id': 'x-%04x' % n, 'status': 'failed'}} for n in range(205)]\n"
+                   "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8794', 'items': items}}))\n")
+        board = run_fetch(home, "--hofmistr", str(many)).get("board", {})
+        check("the read stops at the row cap", len(board.get("items", [])) == 200,
+              repr(len(board.get("items", []))))
+        check("and counts what it left out", board.get("more") == 5, repr(board.get("more")))
+
         print("a board that never answers")
         hung = tmp / "hung-hofmistr"
         stub(hung, "import time\ntime.sleep(30)\n")
