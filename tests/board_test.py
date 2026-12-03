@@ -168,6 +168,29 @@ def main():
         check("the real board URL stays loopback", board.get("url") == "http://127.0.0.1:8790", repr(board.get("url")))
         check("no control characters in the real rows", CONTROL.search(json.dumps(snap)) is None)
 
+        print("a busy board")
+        busy = tmp / "busy-hofmistr"
+        stub(busy, "import json, sys, time\n"
+                   "time.sleep(2)\n"
+                   "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8792', 'items': [{'type': 'run', 'id': 'x-3c11',\n"
+                   "  'title': 'Nightly demo report', 'run': {'id': 'x-3c11', 'status': 'failed', 'error': 'exit 1'}}]}}))\n")
+        # The host reads are cut at one second; the board read keeps the CLI's
+        # own budget, so a board slower than the host cut-off still arrives.
+        snap = run_fetch(home, "--timeout", "1", "--hofmistr", str(busy))
+        board = snap.get("board", {})
+        check("a board slower than the host cut-off is still read",
+              board.get("state") == "ok", repr((board.get("state"), board.get("error"))))
+        check("and its rows arrive", [row.get("id") for row in board.get("items", [])] == ["x-3c11"],
+              repr(board.get("items")))
+
+        print("a board that never answers")
+        hung = tmp / "hung-hofmistr"
+        stub(hung, "import time\ntime.sleep(30)\n")
+        snap = run_fetch(home, "--board-timeout", "1", "--hofmistr", str(hung))
+        board = snap.get("board", {})
+        check("the read still gives up", board.get("state") == "unreachable", repr(board.get("state")))
+        check("and says it timed out", board.get("error") == "timeout", repr(board.get("error")))
+
         print("answer tool")
         state = tmp / "state"
         log = tmp / "calls.jsonl"

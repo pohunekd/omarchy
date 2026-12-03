@@ -54,6 +54,11 @@ BOARD_ID_RE = {kind: re.compile("^" + prefix + r"-[0-9a-f]{1,64}$") for kind, pr
 BOARD_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 BOARD_UNSAFE_FIELD_NAMES = {"__proto__", "constructor", "prototype"}
 BOARD_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# hofmistr waits 15 s for the board before it reports its own reason
+# (crates/connector/config/owner-cli.json). Cutting it sooner would call a
+# busy board unreachable and drop the board's words, so the read gets that
+# budget plus a margin; --board-timeout raises it with the CLI's own.
+BOARD_READ_TIMEOUT_S = 20.0
 
 
 def clean(value, limit=200):
@@ -395,6 +400,8 @@ def main():
     parser.add_argument("--discover", action="store_true", help="add reachable pohunek peers of the overlay")
     parser.add_argument("--refresh-discovery", action="store_true", help="re-probe the overlay instead of the cache")
     parser.add_argument("--timeout", type=float, default=8.0)
+    parser.add_argument("--board-timeout", type=float, default=0.0,
+                        help="seconds the board read may take (default: the CLI's own budget and a margin)")
     parser.add_argument("--machines", action="store_true", help="include herdr machines and the overlay")
     parser.add_argument("--form", default="", help="print agents and projects of one host instead")
     args = parser.parse_args()
@@ -440,7 +447,8 @@ def main():
         hosts[0]["label"] = clean(os.uname().nodename.split(".")[0], 40) or "local"
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(hosts) + 1)) as pool:
-        board_future = None if args.no_board else pool.submit(board_snapshot, args.hofmistr, args.timeout)
+        board_timeout = max(args.timeout, args.board_timeout or BOARD_READ_TIMEOUT_S)
+        board_future = None if args.no_board else pool.submit(board_snapshot, args.hofmistr, board_timeout)
         results = list(pool.map(lambda h: fetch_host(binary, h, args.timeout), hosts))
         board = board_future.result() if board_future else {"state": "missing"}
 
