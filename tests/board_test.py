@@ -183,6 +183,15 @@ def main():
         check("and its rows arrive", [row.get("id") for row in board.get("items", [])] == ["x-3c11"],
               repr(board.get("items")))
 
+        print("a board with nothing to ask")
+        clear = tmp / "clear-hofmistr"
+        stub(clear, "import json\n"
+                    "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8793', 'items': []}}))\n")
+        board = run_fetch(home, "--hofmistr", str(clear)).get("board", {})
+        check("a clear board is still a read", board.get("state") == "ok", repr(board.get("state")))
+        check("with no rows and no error", board.get("items") == [] and board.get("message") == "",
+              repr((board.get("items"), board.get("message"))))
+
         print("a board that never answers")
         hung = tmp / "hung-hofmistr"
         stub(hung, "import time\ntime.sleep(30)\n")
