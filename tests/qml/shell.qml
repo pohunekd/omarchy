@@ -280,6 +280,14 @@ ShellRoot {
             [svc.toolArgsValid("onboard", ["--launch-only", "--agent", "claude"]),
              svc.toolArgsValid("onboard", ["--agent", "x'; rm -rf ~"]),
              svc.toolArgsValid("onboard", ["--yes"])].join(","), "true,false,false")
+      check("the answer tool arguments are validated",
+            [svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", "7b7d"]),
+             svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1A01", "7b7d"]),
+             svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", "zz"]),
+             svc.toolArgsValid("hofmistr-answer", ["-x", "q-1a01", "7b7d"])].join(","), "true,false,false,false")
+      check("an answer without a fresh read is refused",
+            [svc.answerBoard(null, {}), svc.answerBoard({ id: "q-1a01", stale: true, fields: [] }, {})].join(","),
+            "false,false")
       svc.applySnapshot("", 127)
       svc.onboardingRecordPresent = true
       svc.onboardAutoVersion = "0.43.0"

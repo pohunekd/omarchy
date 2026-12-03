@@ -934,6 +934,9 @@ Panel {
         id: chipLabel
         text: chip.text
         width: Math.min(implicitWidth, chip.width - Style.space(16) - (chip.dropdown ? Style.space(14) : 0))
+        // A chip capped by its container (a long board option) elides rather
+        // than cutting the glyphs.
+        elide: Text.ElideRight
         font.pixelSize: Style.font.bodySmall
         color: chip.tint
       }
@@ -1865,7 +1868,7 @@ Panel {
           }
           Label {
             width: parent.width
-            visible: answer.item !== null && answer.item.stale === true
+            visible: answer.item !== null && !answer.fresh
             text: root.t("board.staleLong")
             color: root.dim
             font.pixelSize: Style.font.bodySmall
@@ -1906,6 +1909,7 @@ Panel {
                   Chip {
                     required property var modelData
                     required property int index
+                    width: Math.min(implicitWidth, answerField.width)
                     text: modelData.label
                     selected: answer.inputs[answerField.field.name] === index
                     onClicked: answer.setInput(answerField.field.name, index)
