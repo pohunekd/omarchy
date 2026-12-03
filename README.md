@@ -138,7 +138,7 @@ needs you. This widget puts all of it in the bar you already look at:
 
 ### Managers
 
-When `hofmistr` is installed and paired with the board, the panel lists the
+When `hofmistr` can open the board's owner socket, the panel lists the
 board's open questions and attention items in a **Managers** section below the
 sessions' Needs you. A question with a single choice, a confirm or a short text
 is answered in place. Answer opens `tools/hofmistr-answer` in Omarchy's floating
@@ -148,10 +148,11 @@ terminal: it shows the exact JSON that will be sent and asks once before
 as clipped in the answer page, and a refused answer is shown with the board's
 own message in the terminal.
 
-The board address and the device token stay inside `hofmistr`; the widget never
-reads or stores them. Without `hofmistr`, or without a paired device token, the
-section is absent. When the board cannot be reached, the last list stays visible,
-dimmed and with its age, and answering is switched off.
+The board address and the owner socket stay inside `hofmistr`; the widget never
+reads or stores them. Without `hofmistr`, or when the board belongs to another
+user (its socket refuses this one), the section is absent. When the board cannot
+be reached at all, the last list stays visible, dimmed and with its age, and
+answering is switched off.
 
 The section calls two owner verbs of the CLI:
 
@@ -301,8 +302,8 @@ IPC for your own bindings: `omarchy-shell pohunek.sessions toggle | newSession |
   never installed silently.
 - **The board goes through hofmistr.** The Managers section reads
   `hofmistr needs --json` and answers through `tools/hofmistr-answer`; the
-  device token and board address stay in the CLI. Board text is inert, ids and
-  the loopback URL are checked, and the answer reaches the terminal as hex,
+  board address and the owner socket stay in the CLI. Board text is inert, ids
+  and the loopback URL are checked, and the answer reaches the terminal as hex,
   never as shell text.
 - **Onboarding asks once.** `tools/onboard` shows the `pohunek setup --dry-run`
   plan, the agent homes for hooks (all unticked) and the assistant package it

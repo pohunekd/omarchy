@@ -74,9 +74,10 @@ def main():
         snap = run_fetch(home, "--hofmistr", str(tmp / "missing-hofmistr"))
         check("a missing hofmistr is reported, not raised", snap.get("board", {}).get("state") == "missing", repr(snap.get("board", {}).get("state")))
 
-        print("not paired")
-        snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "unpaired"})
-        check("an unpaired CLI hides the section", snap.get("board", {}).get("state") == "unpaired", repr(snap.get("board", {}).get("state")))
+        print("another user's board")
+        snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "unauthorized"})
+        check("a socket this user may not open hides the section",
+              snap.get("board", {}).get("state") == "unauthorized", repr(snap.get("board", {}).get("state")))
         check("no half list", board.get("items") or [], [])
 
         print("unreachable")
@@ -118,6 +119,54 @@ def main():
         snap = run_fetch(home, "--hofmistr", str(huge))
         row = snap.get("board", {}).get("items", [{}])[0]
         check("a very long line is clipped", len(row.get("title", "")) <= 240)
+
+        # The rows `hofmistr needs --json` prints for a real board: the board's
+        # own columns, `order` as its "0:<created_at>:<id>" string and an etag
+        # per item. The section reads the nested rows and re-enumerates.
+        print("the board's own rows")
+        real = tmp / "real-hofmistr"
+        stub(real, "import json, sys\n"
+                    "Q = {'id': 'q-1a10', 'order': '0:2026-11-11T08:00:00.000Z:q-1a10', 'type': 'question',\n"
+                    "     'question': {'id': 'q-1a10', 'created_at': '2026-11-11T08:00:00.000Z', 'host': 'h1',\n"
+                    "                  'session_id': 's-1', 'session_name': 'demo:worker', 'manager': 'demo',\n"
+                    "                  'link_id': None, 'title': 'Which lane?', 'body': 'Pick the lane.',\n"
+                    "                  'schema': '{}', 'status': 'open', 'answer': None, 'answered_at': None,\n"
+                    "                  'answer_revision': 0, 'delivered_at': None, 'task_id': None,\n"
+                    "                  'grant_scope': None, 'grant_expires': None, 'etag': '0:7:2'},\n"
+                    "     'schema': {'fields': [{'name': 'lane', 'label': 'Lane', 'type': 'choice', 'required': True,\n"
+                    "                           'multiple': False, 'recommended': 'full', 'why': 'It passed',\n"
+                    "                           'options': [{'value': 'hold', 'label': 'Hold', 'note': 'Still'},\n"
+                    "                                       {'value': 'full', 'label': 'Full', 'note': None}]}]},\n"
+                    "     'etag': '0:7:2'}\n"
+                    "RQ = {'id': 'rq-2b10', 'order': '0:2026-11-11T08:01:00.000Z:rq-2b10', 'type': 'request',\n"
+                    "      'request': {'id': 'rq-2b10', 'title': 'Review the demo PR', 'to_manager': 'demo',\n"
+                    "                  'from_manager': 'release', 'status': 'open', 'etag': 3}}\n"
+                    "X = {'id': 'x-3c10', 'order': '0:2026-11-11T08:02:00.000Z:x-3c10', 'type': 'run',\n"
+                    "     'title': 'Nightly demo report',\n"
+                    "     'run': {'id': 'x-3c10', 'routine_id': 'rt-1', 'status': 'failed', 'trigger': 'schedule',\n"
+                    "             'error': 'exit 1', 'text': None, 'report': 1}}\n"
+                    "B = {'id': 'b-4d10', 'order': '0:2026-11-11T08:03:00.000Z:b-4d10', 'type': 'backlog',\n"
+                    "     'item': {'id': 'b-4d10', 'title': 'Park the demo migration', 'manager': 'demo',\n"
+                    "              'status': 'due', 'due_at': '2026-11-11T08:00:00.000Z', 'thread_ref': None}}\n"
+                    "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8790', 'items': [Q, RQ, X, B]}}))\n")
+        snap = run_fetch(home, "--hofmistr", str(real))
+        board = snap.get("board", {})
+        rows = board.get("items", [])
+        check("the real rows parse in the order the board sent them",
+              [row.get("id") for row in rows] == ["q-1a10", "rq-2b10", "x-3c10", "b-4d10"], repr(rows[:1]))
+        check("the section numbers the rows itself, whatever order they carry",
+              [row.get("order") for row in rows] == [0, 1, 2, 3], repr([row.get("order") for row in rows]))
+        check("no etag rides along", "etag" not in json.dumps(board) and "0:7:2" not in json.dumps(board))
+        first = rows[0] if rows else {}
+        check("a real choice field keeps its recommendation",
+              first.get("fields", [{}])[0].get("recommended") == "full", repr(first.get("fields")))
+        check("a null note becomes an empty note",
+              first.get("fields", [{}])[0].get("options", [{}, {}])[-1].get("note") == "", repr(first.get("fields")))
+        check("the real request keeps its manager", rows[1].get("detail") == "demo", repr(rows[1].get("detail")))
+        check("the real run keeps the routine's title", rows[2].get("title") == "Nightly demo report", repr(rows[2].get("title")))
+        check("the real reminder keeps its manager", rows[3].get("detail") == "demo", repr(rows[3].get("detail")))
+        check("the real board URL stays loopback", board.get("url") == "http://127.0.0.1:8790", repr(board.get("url")))
+        check("no control characters in the real rows", CONTROL.search(json.dumps(snap)) is None)
 
         print("answer tool")
         state = tmp / "state"

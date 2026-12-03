@@ -23,7 +23,7 @@ Item {
     return /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) ? c.replace(/^~(?=\/)/, Quickshell.env("HOME")) : "pohunek"
   }
   // The Managers section's boundary: hofmistr owns the board address and the
-  // device token, so only its argv ever carries them.
+  // owner socket, so only its argv ever carries them.
   readonly property string hofmistrCommand: {
     var c = String(settings && settings.hofmistrCommand !== undefined ? settings.hofmistrCommand : "hofmistr").trim()
     return /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) && c[0] !== "-" ? c.replace(/^~(?=\/)/, Quickshell.env("HOME")) : "hofmistr"
@@ -62,7 +62,8 @@ Item {
 
   // ---- Managers (board) ----
   // The last good read stays listed, dimmed with its age, while the board
-  // cannot be reached. A missing or unpaired hofmistr hides the section.
+  // cannot be reached. A missing hofmistr, or another user's board, hides the
+  // section.
   property var board: ({ state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" })
   readonly property var boardSection: Model.boardSection(board)
 
@@ -231,14 +232,15 @@ Item {
                   endedOmitted: h.endedOmitted || 0 })
     }
     // Keep the last good board rows while the board is unreachable; a missing
-    // or unpaired hofmistr clears them so no half-rendered list stays behind.
+    // hofmistr or another user's board clears them so no half-rendered list
+    // stays behind.
     if (snap.board && typeof snap.board === "object") {
       var b = snap.board
-      var state = ["ok", "missing", "unpaired", "unreachable", "error"].indexOf(b.state) >= 0 ? b.state : "error"
+      var state = ["ok", "missing", "unauthorized", "unreachable", "error"].indexOf(b.state) >= 0 ? b.state : "error"
       if (state === "ok") {
         board = { state: "ok", url: Model.boardBase(b.url), rows: Model.boardRows(b), more: Number(b.more) || 0,
                   readAt: t0, error: "", message: "" }
-      } else if (state === "missing" || state === "unpaired") {
+      } else if (state === "missing" || state === "unauthorized") {
         board = { state: state, url: "", rows: [], more: 0, readAt: 0,
                   error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
       } else {

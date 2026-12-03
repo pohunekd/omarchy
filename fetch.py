@@ -17,9 +17,10 @@ keeps its last rows dimmed.
 
 The same run asks `hofmistr needs --json` for the owner's open questions and
 attention items. The hofmistr CLI is the only boundary: it owns the board
-address and the device token, and its answer is bounded and sanitized here
-before any of it reaches QML. A missing or unpaired hofmistr is reported as
-such so the panel hides the section instead of showing an error.
+address and the owner socket the answer goes through, and its answer is bounded
+and sanitized here before any of it reaches QML. A missing hofmistr, or a board
+socket this user may not open, is reported as such so the panel hides the
+section instead of showing an error.
 
 Reads only; never changes a session. Exit 127 when the pohunek binary is
 missing, so the widget can tell "not installed" from "daemon down".
@@ -366,8 +367,9 @@ def board_snapshot(command, timeout):
         return {"state": "missing"}
     ok, code, message = run([binary, "needs", "--json"], timeout)
     if ok is None:
-        if code in ("unauthorized", "forbidden", "not_paired", "no_token"):
-            state = "unpaired"
+        # The board's socket refuses this user: the board is another user's.
+        if code == "unauthorized":
+            state = "unauthorized"
         elif code in ("timeout", "transport", "unreachable", "spawn_failed", "too_large"):
             state = "unreachable"
         else:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in `hofmistr` CLI with a synthetic board for the Managers section.
 
-Point the widget at it to try the section without a board or a device token:
+Point the widget at it to try the section without a board:
 
     omarchy bar set pohunek.sessions hofmistrCommand ~/.config/omarchy/plugins/pohunek.sessions/tools/demo-hofmistr
 
@@ -22,7 +22,7 @@ Optional environment, used by tests:
   DEMO_HOFMISTR_STATE   directory under $TMPDIR for answered question ids, so
                         an answer takes the row off the next read
   DEMO_HOFMISTR_LOG     file under $TMPDIR: one JSON line per call
-  DEMO_HOFMISTR_MODE    ok (default), unpaired, unreachable, hostile or no-url
+  DEMO_HOFMISTR_MODE    ok (default), unauthorized, unreachable, hostile or no-url
 """
 import json
 import os
@@ -129,8 +129,12 @@ def fail(code, message, status=2):
 
 
 def needs():
-    if MODE == "unpaired":
-        return fail("unauthorized", "the demo device token is not paired", 1)
+    if MODE == "unauthorized":
+        # The message the CLI prints when the socket refuses this user.
+        sock = os.path.expanduser("~/.local/state/agent-managers/board/owner/owner.sock")
+        return fail("unauthorized",
+                    f"cannot reach the board at {sock}: Permission denied (os error 13); "
+                    "the socket belongs to another user", 1)
     if MODE == "unreachable":
         return fail("unreachable", "the demo board is not reachable", 1)
     body = {"items": items()}
