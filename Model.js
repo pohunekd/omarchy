@@ -454,13 +454,21 @@ function withBoard(sectionList, board) {
   return out
 }
 
+// A list a row carries: a plain array from JSON, or the QVariantList a QML
+// delegate hands back once the row crossed its `entry` property. Both count and
+// index the same way, so board code must accept the second as well.
+function boardArray(value) {
+  return value && typeof value === "object" && typeof value.length === "number" ? value : null
+}
+
 // The dialog's starting inputs: a recommended choice is preselected.
 function boardInputs(item) {
   var inputs = {}
-  if (!item || !Array.isArray(item.fields)) return inputs
-  for (var i = 0; i < item.fields.length; i++) {
-    var field = item.fields[i]
-    if (field.type === "choice" && field.recommended >= 0) inputs[field.name] = field.recommended
+  var fields = item ? boardArray(item.fields) : null
+  if (!fields) return inputs
+  for (var i = 0; i < fields.length; i++) {
+    var field = fields[i]
+    if (field && field.type === "choice" && field.recommended >= 0) inputs[field.name] = field.recommended
   }
   return inputs
 }
@@ -468,10 +476,11 @@ function boardInputs(item) {
 // The answer `values` object, or why it cannot be sent yet. Never carries
 // board text in a reason.
 function boardValues(item, inputs) {
-  if (!item || item.answerable !== true) return { ok: false, reason: "unsupported" }
+  var fields = item ? boardArray(item.fields) : null
+  if (!item || item.answerable !== true || !fields) return { ok: false, reason: "unsupported" }
   var values = {}
-  for (var i = 0; i < item.fields.length; i++) {
-    var field = item.fields[i]
+  for (var i = 0; i < fields.length; i++) {
+    var field = fields[i]
     var input = inputs ? inputs[field.name] : undefined
     if (field.type === "text") {
       var text = typeof input === "string" ? input : ""

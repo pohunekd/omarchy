@@ -654,6 +654,16 @@ assert.strictEqual(choiceRows([{ name: "lane", type: "choice",
   "a list longer than the panel reads stays on the board")
 assert.strictEqual(choiceRows([{ name: "lane", type: "choice", options: [{ value: "x".repeat(600), label: "Long" }] }]).answerable,
   false, "an option past the board's own limit stays on the board")
+// A row crossing a QML delegate's `entry` property arrives as a QVariantList,
+// not a JS array. It must still preselect the board's recommendation.
+const asList = (list) => { const out = { length: list.length }; list.forEach((v, n) => { out[n] = v }); return out }
+const crossed = choiceRows([{ name: "lane", type: "choice", recommended: "b", options: [{ value: "a", label: "A" },
+  { value: "b", label: "B" }] }])
+assert.strictEqual(asList(crossed.fields) instanceof Array, false)
+const crossedRow = Object.assign({}, crossed, { fields: asList(crossed.fields) })
+crossedRow.fields[0].options = asList(crossedRow.fields[0].options)
+assert.deepStrictEqual(M.boardInputs(crossedRow), { lane: 1 }, "a crossed row still preselects the recommendation")
+assert.deepStrictEqual(M.boardValues(crossedRow, M.boardInputs(crossedRow)).values, { lane: "b" })
 assert.deepStrictEqual(M.boardInputs(q1), { lane: 1 })
 assert.deepStrictEqual(M.boardValues(q1, { lane: 1, confirm: true, name: "Ok" }), { ok: true, values: { lane: "full", confirm: true, name: "Ok" } })
 assert.deepStrictEqual(M.boardValues(q1, { lane: 0, confirm: false, name: "" }).values, { lane: "hold", confirm: false }, "No is sent, empty optional text omitted")
