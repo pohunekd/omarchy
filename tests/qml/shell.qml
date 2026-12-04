@@ -32,7 +32,12 @@ ShellRoot {
     }
 
     Timer {
-      interval: 1500; running: true
+      interval: 1500
+      running: true
+      // One pass: the scenario asserts on the state it builds itself, so a
+      // second pass would count every check twice and judge a panel the first
+      // pass left open.
+      repeat: false
       onTriggered: harness.run()
     }
 
@@ -568,6 +573,7 @@ ShellRoot {
       check("the kept rows say they are stale", barPanel.boardSection ? barPanel.boardSection.stale : false, true)
 
       console.log(failures === 0 ? "ALL OK" : failures + " FAILED")
+      Qt.quit()
     }
 
     function findAll(item, pred) {
