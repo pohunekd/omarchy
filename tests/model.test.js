@@ -636,6 +636,24 @@ const partial = M.boardRows({ state: "ok", url: "http://127.0.0.1:8791", items: 
   { type: "question", id: "q-7a", order: 1, fieldsComplete: false, fields: [{ name: "ok", type: "boolean" }] }] })
 assert.strictEqual(partial[0].fields.length, 1, "the field it could read survives")
 assert.strictEqual(partial[0].answerable, false, "a form whose field was dropped stays on the board")
+const choiceRows = (fields) => M.boardRows({ state: "ok", url: "http://127.0.0.1:8791", items: [
+  { type: "question", id: "q-8a", order: 1, fieldsComplete: true, fields: fields }] })[0]
+const longValue = "stop-" + "x".repeat(245)
+const wideChoice = choiceRows([{ name: "lane", type: "choice", options: [
+  { value: "hold", label: "Hold" }, { value: "full", label: "Full" }, { value: longValue, label: "Stop" }] }])
+assert.strictEqual(wideChoice.fields[0].type, "choice", "a 250-character option value is read")
+assert.strictEqual(wideChoice.fields[0].options.length, 3, "with every option the board sent")
+assert.strictEqual(wideChoice.answerable, true)
+assert.deepStrictEqual(M.boardValues(wideChoice, { lane: 2 }).values, { lane: longValue }, "the long option is sent exactly")
+const droppedChoice = choiceRows([{ name: "lane", type: "choice", options: [
+  { value: "ok", label: "Okay" }, { value: "a\nb", label: "Newline" }] }])
+assert.strictEqual(droppedChoice.fields[0].type, "unsupported", "a choice with an unreadable option stays on the board")
+assert.strictEqual(droppedChoice.answerable, false)
+assert.strictEqual(choiceRows([{ name: "lane", type: "choice",
+  options: Array.from({ length: 65 }, (_, n) => ({ value: "v" + n, label: "V" + n })) }]).answerable, false,
+  "a list longer than the panel reads stays on the board")
+assert.strictEqual(choiceRows([{ name: "lane", type: "choice", options: [{ value: "x".repeat(600), label: "Long" }] }]).answerable,
+  false, "an option past the board's own limit stays on the board")
 assert.deepStrictEqual(M.boardInputs(q1), { lane: 1 })
 assert.deepStrictEqual(M.boardValues(q1, { lane: 1, confirm: true, name: "Ok" }), { ok: true, values: { lane: "full", confirm: true, name: "Ok" } })
 assert.deepStrictEqual(M.boardValues(q1, { lane: 0, confirm: false, name: "" }).values, { lane: "hold", confirm: false }, "No is sent, empty optional text omitted")

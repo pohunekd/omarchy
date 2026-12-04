@@ -317,6 +317,10 @@ function boardUnsafeField(name) { return name === "__proto__" || name === "const
 var BOARD_MAX_ITEMS = 200
 var BOARD_MAX_FIELDS = 16
 var BOARD_MAX_OPTIONS = 64
+// The board takes an option value up to its label limit (500 by default) and a
+// plain-string option carries the whole sentence, so a value at that length is
+// a real option, not a reason to drop it.
+var BOARD_OPTION_VALUE_MAX = 500
 var BOARD_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
 
 function validBoardUrl(url) {
@@ -338,7 +342,8 @@ function boardIdOk(kind, id) {
 
 // One exact value the board gave (an option value): kept as is, never cleaned.
 function boardValueOk(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 200 && !BOARD_CONTROL_RE.test(value)
+  return typeof value === "string" && value.length > 0 && value.length <= BOARD_OPTION_VALUE_MAX &&
+    !BOARD_CONTROL_RE.test(value)
 }
 
 function boardField(raw) {
@@ -355,12 +360,16 @@ function boardField(raw) {
   } else if (raw.type === "choice" && raw.multiple !== true) {
     var options = []
     var listed = Array.isArray(raw.options) ? raw.options : []
-    for (var i = 0; i < listed.length && options.length < BOARD_MAX_OPTIONS; i++) {
+    var unreadable = listed.length > BOARD_MAX_OPTIONS
+    for (var i = 0; i < listed.length && i < BOARD_MAX_OPTIONS; i++) {
       var option = listed[i]
-      if (!option || !boardValueOk(option.value)) continue
+      if (!option || !boardValueOk(option.value)) { unreadable = true; continue }
       options.push({ value: option.value, label: clip(option.label, 80) || option.value, note: clip(option.note, 200) })
     }
-    if (options.length > 0) {
+    // A partial option list would offer the owner a choice the board never
+    // asked, so a field with any unreadable or left-out option stays
+    // unanswerable here.
+    if (options.length > 0 && !unreadable) {
       field.type = "choice"
       field.options = options
       field.recommended = -1

@@ -49,6 +49,10 @@ BOARD_MAX_ITEMS = 200
 BOARD_MAX_ROWS_SCANNED = 2000
 BOARD_MAX_FIELDS = 16
 BOARD_MAX_OPTIONS = 64
+# The board takes an option value up to its form_label_max (500 by default) and
+# a plain-string option carries the whole sentence, so a value at that length is
+# a real option and not a reason to drop it.
+BOARD_OPTION_VALUE_MAX = 500
 BOARD_ID_PREFIX = {"question": "q", "request": "rq", "run": "x", "backlog": "b"}
 BOARD_ID_RE = {kind: re.compile("^" + prefix + r"-[0-9a-f]{1,64}$") for kind, prefix in BOARD_ID_PREFIX.items()}
 BOARD_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -284,7 +288,7 @@ def board_url(value):
     return f"{parts.scheme}://{shown}:{port}"
 
 
-def board_value(value, limit=200):
+def board_value(value, limit=BOARD_OPTION_VALUE_MAX):
     """An exact board value: no control or bidi characters, bounded length."""
     return isinstance(value, str) and 0 < len(value) <= limit and FORMAT_CHARS.search(value) is None
 
@@ -308,12 +312,17 @@ def slim_board_field(raw):
     elif kind == "choice":
         options = []
         listed = raw.get("options") if isinstance(raw.get("options"), list) else []
+        unreadable = len(listed) > BOARD_MAX_OPTIONS
         for option in listed[:BOARD_MAX_OPTIONS]:
             if not isinstance(option, dict) or not board_value(option.get("value")):
+                unreadable = True
                 continue
             options.append({"value": option["value"], "label": clean(option.get("label"), 80),
                             "note": clean(option.get("note"), 200)})
-        if options:
+        # A partial option list would offer the owner a choice the board never
+        # asked, so a field with any unreadable or left-out option stays off the
+        # answer page and is answered on the board itself.
+        if options and not unreadable:
             field["type"] = "choice"
             field["multiple"] = raw.get("multiple") is True
             field["options"] = options

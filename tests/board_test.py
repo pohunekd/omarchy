@@ -46,6 +46,23 @@ def stub(path, body):
     path.chmod(0o755)
 
 
+def board_stub(tmp, name, fields):
+    """A `hofmistr needs --json` stand-in whose one question carries `fields`."""
+    payload = {"ok": {"url": "http://127.0.0.1:8798", "items": [
+        {"type": "question", "id": "q-8a01", "order": 0,
+         "question": {"id": "q-8a01", "title": "Pick a lane"}, "schema": {"fields": fields}}]}}
+    fixture = tmp / (name + ".json")
+    fixture.write_text(json.dumps(payload), encoding="utf-8")
+    binary = tmp / name
+    stub(binary, "import pathlib\nsys.stdout.buffer.write(pathlib.Path(%r).read_bytes())" % str(fixture))
+    return binary
+
+
+def only_field(snap):
+    row = (snap.get("board", {}).get("items") or [{}])[0]
+    return (row.get("fields") or [{}])[0]
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="pohunek-board-") as temporary:
         tmp = Path(temporary)
@@ -102,8 +119,9 @@ def main():
             check("the title is clipped", len(hostile.get("title", "")) <= 240)
             check("the body is clipped", len(hostile.get("body", "")) <= 4000)
             check("a clipped body is marked for the panel", hostile.get("bodyClipped") is True)
-            check("a newline option value is dropped",
-                  [option.get("value") for option in hostile["fields"][0].get("options", [])] == ["ok"])
+            check("a newline option value takes the whole field off the answer page",
+                  hostile["fields"][0].get("type") == "unsupported" and "options" not in hostile["fields"][0],
+                  repr(hostile["fields"][0]))
         check("no control characters after cleaning", CONTROL.search(json.dumps(snap)) is None)
 
         print("broken output")
@@ -241,6 +259,36 @@ def main():
         field = ((board.get("items") or [{}])[0].get("fields") or [{}])[0]
         check("a recommendation keeps its exact value", field.get("recommended") == "two words",
               repr(field.get("recommended")))
+
+        # The board takes an option value up to its form_label_max (500 by
+        # default) and a plain-string option carries the whole sentence. A value
+        # at that length is a real option, not a reason to drop it: a partial
+        # list would offer the owner a choice the board never asked.
+        print("a choice the panel cannot list whole")
+        sentence = "stop-" + "x" * 245
+        field = only_field(run_fetch(home, "--hofmistr", str(board_stub(tmp, "long-options-hofmistr", [
+            {"name": "lane", "label": "Lane", "type": "choice", "required": True, "multiple": False,
+             "recommended": sentence,
+             "options": [{"value": "hold", "label": "Hold"}, {"value": "full", "label": "Full"},
+                         {"value": sentence, "label": "Stop"}]}]))))
+        check("a 250-character option value is read", field.get("type") == "choice", repr(field))
+        check("with every option the board sent",
+              [option.get("value") for option in field.get("options", [])] == ["hold", "full", sentence],
+              repr(field.get("options")))
+        check("and the recommendation that names the long one", field.get("recommended") == sentence,
+              repr(field.get("recommended")))
+
+        field = only_field(run_fetch(home, "--hofmistr", str(board_stub(tmp, "huge-option-hofmistr", [
+            {"name": "lane", "type": "choice", "options": [
+                {"value": "hold", "label": "Hold"}, {"value": "y" * 600, "label": "Long"}]}]))))
+        check("an option past the board's own limit leaves the field on the board",
+              field.get("type") == "unsupported" and "options" not in field, repr(field))
+
+        field = only_field(run_fetch(home, "--hofmistr", str(board_stub(tmp, "many-options-hofmistr", [
+            {"name": "lane", "type": "choice",
+             "options": [{"value": "v%d" % n, "label": "V%d" % n} for n in range(70)]}]))))
+        check("a list longer than the panel reads leaves the field on the board",
+              field.get("type") == "unsupported" and "options" not in field, repr(field))
 
         print("a board that never answers")
         hung = tmp / "hung-hofmistr"
