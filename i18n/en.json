@@ -129,6 +129,7 @@
  "board.incomplete": "Fill in the required fields",
  "board.invalid": "The answer does not fit its field",
  "board.tooLong": "The answer is too long to send from the panel",
+ "board.prepareFailed": "Could not open the answer terminal. Open the question on the board instead.",
  "board.bodyLong": "The question is long; the panel shows its first 4,000 characters. Open it on the board for the full text.",
  "section.needsYou": "Needs you",
  "setup.offline": "The pohunek daemon is not reachable. Try `pohunek service status` or `pohunek doctor`.",

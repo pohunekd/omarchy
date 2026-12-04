@@ -282,6 +282,48 @@ def main():
                                 input="y\n", capture_output=True, text=True, timeout=30, env=env, check=False)
         check("a non-hex answer is refused", result.returncode == 2, result.stderr[-300:])
 
+        print("long answers")
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        launch_log = tmp / "launch.log"
+        launcher = bin_dir / "omarchy-launch-floating-terminal-with-presentation"
+        stub(launcher, "import os, subprocess\n"
+                       "line = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+                       "open(os.environ['LAUNCH_LOG'], 'w', encoding='utf-8').write(line)\n"
+                       "run = subprocess.run(line, shell=True, input='y\\n', capture_output=True, text=True, env=os.environ)\n"
+                       "sys.stdout.write(run.stdout)\n"
+                       "sys.stderr.write(run.stderr)\n"
+                       "sys.exit(run.returncode)\n")
+        long_text = "x" * 36491
+        long_env = dict(os.environ, DEMO_HOFMISTR_STATE=str(state), DEMO_HOFMISTR_LOG=str(log),
+                        PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                        LAUNCH_LOG=str(launch_log))
+        long_values = json.dumps({"name": long_text}, separators=(",", ":"))
+        result = subprocess.run([str(ANSWER_TOOL), "--prepare", str(DEMO_HOFMISTR), "q-1a02"],
+                                input=long_values, capture_output=True, text=True, timeout=60, env=long_env, check=False)
+        check("a 36491-byte answer is prepared", result.returncode == 0, result.stderr[-300:])
+        read = subprocess.run([str(DEMO_HOFMISTR), "needs", "--json"], capture_output=True, text=True, env=env, check=False)
+        check("the prepared answer reaches the board", "q-1a02" not in read.stdout, read.stdout[-300:])
+        line = launch_log.read_text(encoding="utf-8") if launch_log.exists() else ""
+        check("the answer never travels on the command line", long_text not in line and len(line) < 2000, line[:300])
+        match = re.search(r"--file '([^']+)'", line)
+        check("the terminal gets a short file path", match is not None, line[:300])
+        if match:
+            check("the answer file is gone after reading", not Path(match.group(1)).exists(), match.group(1))
+
+        result = subprocess.run([str(ANSWER_TOOL), str(DEMO_HOFMISTR), "q-1a03", "ab" * 32769],
+                                input="y\n", capture_output=True, text=True, timeout=30, env=env, check=False)
+        check("the argv path keeps the 65536-hex ceiling", result.returncode == 2 and "too long" in result.stderr,
+              result.stderr[-300:])
+
+        answer_file = tmp / "answer.json"
+        answer_file.write_text(json.dumps({"name": "from a file"}), encoding="utf-8")
+        answer_file.chmod(0o600)
+        result = subprocess.run([str(ANSWER_TOOL), str(DEMO_HOFMISTR), "q-1a03", "--file", str(answer_file)],
+                                input="y\n", capture_output=True, text=True, timeout=30, env=env, check=False)
+        check("a file answer exits 0", result.returncode == 0, result.stderr[-300:])
+        check("a plain answer file is left alone", answer_file.exists(), str(answer_file))
+
     if failures:
         print(f"\nboard: {len(failures)} FAILED: " + "; ".join(failures))
         return 1

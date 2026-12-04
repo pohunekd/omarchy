@@ -135,6 +135,7 @@
  "board.incomplete": "Vyplň povinná pole",
  "board.invalid": "Odpověď neodpovídá poli",
  "board.tooLong": "Odpověď je pro odeslání z panelu příliš dlouhá",
+ "board.prepareFailed": "Nepodařilo se otevřít terminál s odpovědí. Otevřete otázku na boardu.",
  "board.bodyLong": "Otázka je dlouhá; panel ukazuje prvních 4 000 znaků. Celý text najdeš na boardu.",
  "section.needsYou": "Čeká na tebe",
  "setup.offline": "Démon pohunek není dostupný. Zkus `pohunek service status` nebo `pohunek doctor`.",

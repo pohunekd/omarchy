@@ -140,13 +140,24 @@ needs you. This widget puts all of it in the bar you already look at:
 
 When `hofmistr` can open the board's owner socket, the panel lists the
 board's open questions and attention items in a **Managers** section below the
-sessions' Needs you. A question with a single choice, a confirm or a short text
-is answered in place. Answer opens `tools/hofmistr-answer` in Omarchy's floating
+sessions' Needs you. A question with a single choice, a confirm or a single-line
+text is answered in place. Answer opens `tools/hofmistr-answer` in Omarchy's floating
 terminal: it shows the exact JSON that will be sent and asks once before
 `hofmistr answer` writes. A question's board page opens with `xdg-open`, and
 **Open board** (or `b`) opens the board itself. A long question body is marked
 as clipped in the answer page, and a refused answer is shown with the board's
 own message in the terminal.
+
+A short answer travels to the terminal as one hex word. A long answer does not:
+the panel hands the JSON to `tools/hofmistr-answer --prepare` on stdin, the tool
+writes it to a 0600 temporary file, and the terminal reads it with `--file`
+before piping it to `hofmistr answer --values -`. The board's text answer limit
+is 20,000 characters; at up to 4 UTF-8 bytes each that is 80,000 bytes, or
+160,000 hex characters, and Linux refuses one argument at 131,072 bytes. The
+hex path therefore stops at 65,536 hex (32,768 bytes; a 4,000-byte answer is
+8,000 hex). That is an argv limit, not a panel bug: the file path is what lets
+a longer board-legal answer through, and the tool removes the file after it
+reads it.
 
 The board address and the owner socket stay inside `hofmistr`; the widget never
 reads or stores them. Without `hofmistr`, or when the CLI reports the owner

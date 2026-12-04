@@ -496,8 +496,9 @@ function boardValues(item, inputs) {
   return { ok: true, values: values }
 }
 
-// UTF-8 bytes as lower-case hex: the answer travels to the floating terminal
-// as one hex word, never as shell text.
+// UTF-8 bytes as lower-case hex: a short answer travels to the floating
+// terminal as one hex word, never as shell text. A long answer uses the
+// 0600-file path instead (see Service.answerBoard).
 function utf8Hex(value) {
   var text = String(value === undefined || value === null ? "" : value)
   var out = ""

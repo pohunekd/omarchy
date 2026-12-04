@@ -116,19 +116,30 @@ Item {
   // The `command` setting's own pattern.
   function validCommandPath(c) { return typeof c === "string" && /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) && c[0] !== "-" }
 
+  // A board text answer may hold 20,000 characters; at up to 4 UTF-8 bytes
+  // each that is 80,000 bytes, or 160,000 hex characters. Linux refuses one
+  // argv element at 131,072 bytes, so the board maximum cannot travel as hex.
+  // The safe argv ceiling is 65,536 hex (32,768 bytes); a 4,000-byte answer
+  // is 8,000 hex. Longer answers go through the tool's 0600-file path.
+  readonly property int answerArgvMaxHex: 65536
+  readonly property int answerFileMaxBytes: 200000
+
   // The helper scripts in tools/, each in Omarchy's floating terminal (the
   // one its own installers use). Only these names, and only arguments that
   // pass toolArgsValid, ever reach the command line.
   readonly property var tools: ["install-pohunek", "setup-network", "distribute", "add-shortcuts", "doctor", "onboard", "hofmistr-answer"]
   // onboard takes --launch-only, --undo, --mode automatic|guided, --agent
   // <name> and --command <path>; hofmistr-answer takes the command path, a
-  // question id and the answer's UTF-8 hex; the others at most one validated
-  // SSH target. No accepted value holds a quote or a space, so single quotes
-  // keep each one a single word.
+  // question id and either the answer's UTF-8 hex or --prepare with the answer
+  // on stdin; the others at most one validated SSH target. No accepted value
+  // holds a quote or a space, so single quotes keep each one a single word.
   function toolArgsValid(name, args) {
-    if (name === "hofmistr-answer")
+    if (name === "hofmistr-answer") {
+      if (args.length === 3 && args[0] === "--prepare")
+        return validCommandPath(args[1]) && Model.boardIdOk("question", args[2])
       return args.length === 3 && validCommandPath(args[0]) && Model.boardIdOk("question", args[1]) &&
-        /^[0-9a-f]{0,65536}$/.test(args[2])
+        typeof args[2] === "string" && args[2].length <= root.answerArgvMaxHex && /^[0-9a-f]*$/.test(args[2])
+    }
     if (name !== "onboard") return args.length === 0 || (args.length === 1 && validSshTarget(args[0]))
     for (var i = 0; i < args.length; i++) {
       if (args[i] === "--launch-only" || args[i] === "--undo") continue
@@ -150,6 +161,19 @@ Item {
     else line = "'" + pluginDir + "/tools/" + name + "'"
     for (var i = 0; i < list.length; i++) line += " '" + list[i] + "'"
     Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", line])
+    return true
+  }
+  // The long-answer path: the JSON goes to the tool on stdin, so it never
+  // meets the argv limit. The tool writes a 0600 file and opens the terminal
+  // with only its short path.
+  function runToolStdin(name, args, input) {
+    var list = args === undefined || args === "" ? [] : (Array.isArray(args) ? args : [args])
+    if (tools.indexOf(name) < 0 || !/^\/[A-Za-z0-9._\/-]+$/.test(pluginDir) || !toolArgsValid(name, list)) {
+      say(t("msg.toolRefused", "%1 did not start: the plugin folder, the command setting or an argument holds characters a terminal command cannot carry").arg(name), true)
+      return false
+    }
+    answerInputProc.stdinText = String(input)
+    answerInputProc.begin([pluginDir + "/tools/" + name].concat(list))
     return true
   }
 
@@ -378,7 +402,8 @@ Item {
   }
 
   // The dialog builds the exact values; the tool shows them once and asks
-  // before hofmistr writes. The values travel as hex, never as shell text.
+  // before hofmistr writes. Short answers travel as hex; a long answer goes
+  // through a 0600 file so it never meets the 131,072-byte argv limit.
   function answerBoard(item, inputs) {
     if (!item || board.state !== "ok" || item.stale === true) return false
     var built = Model.boardValues(item, inputs)
@@ -386,9 +411,12 @@ Item {
       say(built.reason === "incomplete" ? t("board.incomplete", "Fill in the required fields") : t("board.invalid", "The answer does not fit its field"), true)
       return false
     }
-    var hex = Model.utf8Hex(JSON.stringify(built.values))
-    if (hex.length > 65536) { say(t("board.tooLong", "The answer is too long to send from the panel"), true); return false }
-    return runTool("hofmistr-answer", [root.hofmistrCommand, item.id, hex])
+    var doc = JSON.stringify(built.values)
+    var hex = Model.utf8Hex(doc)
+    if (hex.length > root.answerFileMaxBytes * 2) { say(t("board.tooLong", "The answer is too long to send from the panel"), true); return false }
+    if (hex.length <= root.answerArgvMaxHex)
+      return runTool("hofmistr-answer", [root.hofmistrCommand, item.id, hex])
+    return runToolStdin("hofmistr-answer", ["--prepare", root.hofmistrCommand, item.id], doc)
   }
 
   function assistant(host) {
@@ -617,6 +645,13 @@ Item {
   CliProcess {
     id: fetchProc
     onFinished: function(out, code) { root.applySnapshot(out, code) }
+  }
+
+  CliProcess {
+    id: answerInputProc
+    onFinished: function(out, code) {
+      if (code !== 0) root.say(t("board.prepareFailed", "Could not open the answer terminal. Open the question on the board instead."), true)
+    }
   }
 
   CliProcess {

@@ -285,6 +285,16 @@ ShellRoot {
              svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1A01", "7b7d"]),
              svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", "zz"]),
              svc.toolArgsValid("hofmistr-answer", ["-x", "q-1a01", "7b7d"])].join(","), "true,false,false,false")
+      var maxHex = new Array(65537).join("a")
+      check("the answer tool keeps the argv ceiling",
+            [svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", maxHex]),
+             svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", maxHex + "a"])].join(","), "true,false")
+      check("the long answer path is validated",
+            [svc.toolArgsValid("hofmistr-answer", ["--prepare", "hofmistr", "q-1a01"]),
+             svc.toolArgsValid("hofmistr-answer", ["--prepare", "-x", "q-1a01"]),
+             svc.toolArgsValid("hofmistr-answer", ["--prepare", "hofmistr", "q-1A01"]),
+             svc.toolArgsValid("hofmistr-answer", ["--prepare", "hofmistr", "q-1a01", "extra"])].join(","),
+            "true,false,false,false")
       check("an answer without a fresh read is refused",
             [svc.answerBoard(null, {}), svc.answerBoard({ id: "q-1a01", stale: true, fields: [] }, {})].join(","),
             "false,false")
