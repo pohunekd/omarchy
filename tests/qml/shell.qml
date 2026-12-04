@@ -32,7 +32,12 @@ ShellRoot {
     }
 
     Timer {
-      interval: 1500; running: true
+      interval: 1500
+      running: true
+      // One pass: the scenario asserts on the state it builds itself, so a
+      // second pass would count every check twice and judge a panel the first
+      // pass left open.
+      repeat: false
       onTriggered: harness.run()
     }
 
@@ -280,6 +285,24 @@ ShellRoot {
             [svc.toolArgsValid("onboard", ["--launch-only", "--agent", "claude"]),
              svc.toolArgsValid("onboard", ["--agent", "x'; rm -rf ~"]),
              svc.toolArgsValid("onboard", ["--yes"])].join(","), "true,false,false")
+      check("the answer tool arguments are validated",
+            [svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", "7b7d"]),
+             svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1A01", "7b7d"]),
+             svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", "zz"]),
+             svc.toolArgsValid("hofmistr-answer", ["-x", "q-1a01", "7b7d"])].join(","), "true,false,false,false")
+      var maxHex = new Array(65537).join("a")
+      check("the answer tool keeps the argv ceiling",
+            [svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", maxHex]),
+             svc.toolArgsValid("hofmistr-answer", ["hofmistr", "q-1a01", maxHex + "a"])].join(","), "true,false")
+      check("the long answer path is validated",
+            [svc.toolArgsValid("hofmistr-answer", ["--prepare", "hofmistr", "q-1a01"]),
+             svc.toolArgsValid("hofmistr-answer", ["--prepare", "-x", "q-1a01"]),
+             svc.toolArgsValid("hofmistr-answer", ["--prepare", "hofmistr", "q-1A01"]),
+             svc.toolArgsValid("hofmistr-answer", ["--prepare", "hofmistr", "q-1a01", "extra"])].join(","),
+            "true,false,false,false")
+      check("an answer without a fresh read is refused",
+            [svc.answerBoard(null, {}), svc.answerBoard({ id: "q-1a01", stale: true, fields: [] }, {})].join(","),
+            "false,false")
       svc.applySnapshot("", 127)
       svc.onboardingRecordPresent = true
       svc.onboardAutoVersion = "0.43.0"
@@ -343,7 +366,214 @@ ShellRoot {
       for (var ka = 0; ka < barPanel.sectionList.length; ka++) if (barPanel.sectionList[ka].id === "group:deps") keptAfter = barPanel.sectionList[ka]
       check("direct removal still drops an owned group", keptAfter === null, true)
 
+      console.log("managers")
+      // The board is synthetic: one answerable question (choice, confirm,
+      // short text) and one request the panel only opens on the board.
+      var boardSnapshot = JSON.stringify({ installed: true, board: {
+        state: "ok", url: "http://127.0.0.1:8791", more: 0, items: [
+          { type: "question", id: "q-1a01", order: 1, title: "Synthetic question?", detail: "demo",
+            body: "Plain <b>text</b> stays text", bodyClipped: true, grantScope: "", fields: [
+              { name: "lane", label: "Lane", required: true, type: "choice", multiple: false,
+                options: [{ value: "a", label: "A" }, { value: "b", label: "B" }], recommended: "b", why: "" },
+              { name: "ok", label: "OK", required: true, type: "boolean" },
+              { name: "name", label: "Name", required: false, type: "text", multiline: false, maxLength: 20 } ] },
+          // What fetch.py emits when it had to drop a choice option: the field
+          // is unreadable, so the row is answered on the board, never in place.
+          { type: "question", id: "q-1a02", order: 2, title: "Which lane, then?",
+            detail: "demo", body: "", bodyClipped: false, grantScope: "", fieldsComplete: true,
+            fields: [{ name: "lane", label: "Lane", required: true, type: "unsupported" }] },
+          { type: "request", id: "rq-2b01", order: 3, title: "Synthetic request" } ] },
+        hosts: [ { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+                   sessions: [ session("s-m1", { activity: "working" }) ] } ] })
+      svc.applySnapshot(boardSnapshot, 0)
+      var fit = barPanel.boardSection ? barPanel.boardSection.nodes[0].row : null
+      var dropped = barPanel.boardSection ? barPanel.boardSection.nodes[1].row : null
+      var ask = barPanel.boardSection ? barPanel.boardSection.nodes[2].row : null
+      check("managers section exists", barPanel.boardSection !== null, true)
+      check("managers lists every row", barPanel.boardSection ? barPanel.boardSection.count : -1, 3)
+      check("a row keeps its manager", fit ? fit.manager : "", "demo")
+      check("question is answerable in place", fit ? fit.answerable : false, true)
+      check("a field with a dropped option stays on the board", dropped ? dropped.answerable : true, false)
+      check("request is opened on the board", ask ? ask.answerable : true, false)
+      check("managers leads while no session waits", barPanel.blocks.length > 0 ? barPanel.blocks[0].kind : "", "board")
+      check("managers header and rows are in the flat list", barPanel.items.filter(function(i) { return i.section && i.section.kind === "board" }).length, 4)
+      barPanel.openAnswer(fit)
+      check("answer page opens", barPanel.page, "answer")
+      check("answer page holds the question", barPanel.answerItem ? barPanel.answerItem.id : "", "q-1a01")
+      check("a clipped body is flagged before answering", barPanel.answerItem ? barPanel.answerItem.bodyClipped : false, true)
+      barPanel.back()
+      check("answer page backs out to the list", barPanel.page, "list")
+      check("no answer item after backing out", barPanel.answerItem, null)
+
+      console.log("managers handlers")
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+
+      // What the owner actually clicks: chips inside a row, the page's own
+      // controls, the sheet options and the keys. Every one of these handlers
+      // must run, so each check drives the same signal the UI fires.
+      function isChip(item) {
+        try { return item.tint !== undefined && item.bordered === undefined && item.text !== undefined && item.visible === true }
+        catch (e) { return false }
+      }
+      function isEntry(item) { try { return item.entry !== undefined && item.itemIndex !== undefined } catch (e) { return false } }
+      function isBoardRow(item) {
+        try { return isEntry(item) && item.entry.row !== undefined && item.entry.section && item.entry.section.kind === "board" }
+        catch (e) { return false }
+      }
+      function isPage(item) { try { return item.setInput !== undefined && item.inputs !== undefined } catch (e) { return false } }
+      function rowDelegate(id) {
+        var all = findAll(barPanel.panelContent, isBoardRow)
+        for (var i = 0; i < all.length; i++) if (all[i].entry.row.id === id) return all[i]
+        return null
+      }
+      function chipsIn(item, text) {
+        return item ? findAll(item, function(i) { return isChip(i) && i.text === text }) : []
+      }
+      function buttonIn(item, text) {
+        return item ? findAll(item, function(i) { try { return i.bordered !== undefined && i.text === text } catch (e) { return false } })[0] : undefined
+      }
+
+      var fitRow = rowDelegate("q-1a01")
+      var droppedRow = rowDelegate("q-1a02")
+      var askRow = rowDelegate("rq-2b01")
+      check("every board row is a delegate", [fitRow, droppedRow, askRow].filter(function(d) { return d !== null }).length, 3)
+      check("the delegate shows the manager it was given",
+            findAll(fitRow, function(i) { try { return typeof i.text === "string" && i.text.indexOf("demo") >= 0 } catch (e) { return false } }).length, 1)
+      check("only the answerable row offers Answer in place", chipsIn(fitRow, barPanel.t("board.answer")).length, 1)
+      check("a row the panel cannot fill offers no Answer", chipsIn(droppedRow, barPanel.t("board.answer")).length, 0)
+      var rowAnswer = chipsIn(fitRow, barPanel.t("board.answer"))[0]
+      if (rowAnswer) rowAnswer.clicked()
+      check("the row's Answer chip opens the page", barPanel.page, "answer")
+      var form = findAll(barPanel.panelContent, isPage)[0]
+      check("the answer page holds the row it was opened for", form && form.item ? form.item.id : "", "q-1a01")
+      check("the board's recommendation starts selected", form ? form.inputs.lane : -1, 1)
+      var send = buttonIn(form, barPanel.t("board.answer"))
+      check("Answer stays off until the form fits", send ? send.enabled : true, false)
+      check("every option is a chip on the page", chipsIn(form, "B").length, 1)
+      var laneA = chipsIn(form, "A")[0]
+      if (laneA) laneA.clicked()
+      check("clicking an option keeps the chosen one", form ? form.inputs.lane : -1, 0)
+      check("and the chip shows as selected", chipsIn(form, "A").length === 1 && chipsIn(form, "A")[0].selected === true, true)
+      var yes = chipsIn(form, barPanel.t("board.yes"))[0]
+      if (yes) yes.clicked()
+      check("the Yes chip sets the boolean", form ? form.inputs.ok : null, true)
+      var nameField = findAll(form, function(i) {
+        try { return i.visible === true && i.maximumLength !== undefined && i.textEdited !== undefined } catch (e) { return false }
+      })[0]
+      check("the text field is on the page", nameField !== undefined, true)
+      if (nameField) { nameField.text = "demo-sample"; nameField.textEdited() }
+      check("editing the text field carries the text", form ? form.inputs.name : "", "demo-sample")
+      check("the form is now complete", form ? form.check.ok : false, true)
+      check("Answer is offered once the form fits", send ? send.enabled : false, true)
+      if (send) send.clicked()
+      check("Answer sends and returns to the list", barPanel.page, "list")
+      check("and the page is cleared", barPanel.answerItem, null)
+
+      // Every door to the board itself: the b key, the section header, a row it
+      // cannot answer, and the row's sheet.
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      check("the panel content carries the keys", barPanel.panelContent !== null && barPanel.panelContent.textKey !== undefined, true)
+      barPanel.panelContent.textKey("b", 0)
+      check("b leaves the list as it was", barPanel.page, "list")
+      var headerRow = findAll(barPanel.panelContent, function(i) {
+        try { return isEntry(i) && i.entry.row === undefined && i.entry.section && i.entry.section.kind === "board" }
+        catch (e) { return false }
+      })[0]
+      var headerOpen = chipsIn(headerRow, barPanel.t("board.open") + " ↗")[0]
+      check("the section header offers the board", headerOpen !== undefined, true)
+      if (headerOpen) headerOpen.clicked()
+
+      droppedRow = rowDelegate("q-1a02")
+      if (droppedRow) droppedRow.rightClicked()
+      check("right-click opens the board sheet", barPanel.sheet, "boardActions")
+      var boardSheet = findSheet(barPanel.panelContent)
+      check("a form the panel cannot fill is offered the board only", boardSheet ? boardSheet.options.length : -1, 1)
+      check("and the option is the board itself", boardSheet && boardSheet.options.length === 1 ? boardSheet.options[0].label : "", barPanel.t("board.openThis"))
+      if (boardSheet && boardSheet.options.length === 1) boardSheet.options[0].run()
+
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      fitRow = rowDelegate("q-1a01")
+      if (fitRow) fitRow.rightClicked()
+      boardSheet = findSheet(barPanel.panelContent)
+      check("an answerable row's sheet offers Answer and the board", boardSheet ? boardSheet.options.length : -1, 2)
+      if (boardSheet && boardSheet.options.length === 2) boardSheet.options[0].run()
+      check("the sheet's Answer opens the page", barPanel.page, "answer")
+      barPanel.back()
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      fitRow = rowDelegate("q-1a01")
+      if (fitRow) fitRow.rightClicked()
+      boardSheet = findSheet(barPanel.panelContent)
+      check("the sheet keeps the row it was opened for", boardSheet && boardSheet.options.length === 2, true)
+      if (boardSheet && boardSheet.options.length === 2) boardSheet.options[1].run()
+
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      askRow = rowDelegate("rq-2b01")
+      if (askRow) askRow.clicked()
+      check("clicking a request stays on the list", barPanel.page, "list")
+      droppedRow = rowDelegate("q-1a02")
+      if (droppedRow) droppedRow.clicked()
+      check("clicking a form it cannot fill stays on the list", barPanel.page, "list")
+      barPanel.openAnswer(barPanel.boardSection.nodes[1].row)
+      var blocked = findAll(barPanel.panelContent, isPage)[0]
+      check("the blocked page says where the form is answered",
+            blocked ? findAll(blocked, function(i) { return i.visible === true && i.text === barPanel.t("board.answerOnBoard") }).length : 0, 1)
+      check("and it cannot send", blocked ? blocked.check.ok : true, false)
+      barPanel.back()
+
+      // The remaining doors: Enter on a row, the row's action button, and the
+      // page's own board button. Each goes through a different handler.
+      function cursorOn(id) {
+        barPanel.cursorActive = true
+        barPanel.cursor = barPanel.items.map(function(i) { return i.row ? i.row.id : "" }).indexOf(id)
+        var landed = barPanel.current()
+        return landed && landed.row ? landed.row.id : ""
+      }
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      check("the cursor sits on the answerable row", cursorOn("q-1a01"), "q-1a01")
+      barPanel.panelContent.activateRequested(0)
+      check("Enter opens the answer page", barPanel.page, "answer")
+      var openOnBoard = buttonIn(findAll(barPanel.panelContent, isPage)[0], barPanel.t("board.openThis"))
+      check("the page offers the board itself", openOnBoard !== undefined, true)
+      if (openOnBoard) openOnBoard.clicked()
+      check("the page's board button closes the panel", barPanel.opened, false)
+
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      check("the cursor sits on the request", cursorOn("rq-2b01"), "rq-2b01")
+      barPanel.panelContent.activateRequested(0)
+      check("Enter on a request stays on the list", barPanel.page, "list")
+
+      barPanel.open()
+      svc.applySnapshot(boardSnapshot, 0)
+      fitRow = rowDelegate("q-1a01")
+      var rowAction = findAll(fitRow, function(i) {
+        try { return typeof i.iconText === "string" && i.iconText.length > 0 } catch (e) { return false }
+      })[0]
+      check("the row carries an action button", rowAction !== undefined, true)
+      if (rowAction) rowAction.clicked()
+      check("the row's action button opens the sheet", barPanel.sheet, "boardActions")
+      barPanel.closeSheet()
+
+      svc.applySnapshot(JSON.stringify({ installed: true, board: { state: "missing" }, hosts: [
+        { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+          sessions: [ session("s-m1", { activity: "working" }) ] } ] }), 0)
+      check("missing hofmistr hides managers", barPanel.boardSection, null)
+      svc.applySnapshot(boardSnapshot, 0)
+      svc.applySnapshot(JSON.stringify({ installed: true, board: { state: "unreachable" }, hosts: [
+        { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+          sessions: [ session("s-m1", { activity: "working" }) ] } ] }), 0)
+      check("an unreachable board keeps its last rows", barPanel.boardSection ? barPanel.boardSection.count : -1, 3)
+      check("the kept rows keep their manager", barPanel.boardSection ? barPanel.boardSection.nodes[0].row.manager : "", "demo")
+      check("the kept rows say they are stale", barPanel.boardSection ? barPanel.boardSection.stale : false, true)
+
       console.log(failures === 0 ? "ALL OK" : failures + " FAILED")
+      Qt.quit()
     }
 
     function findAll(item, pred) {

@@ -35,8 +35,14 @@ gate_model() {
 # shellcheck disable=SC2317,SC2329
 gate_fetch() {
   python3 -m py_compile fetch.py tools/demo-pohunek
-  python3 -I fetch.py --bin "$PWD/tools/demo-pohunek" --discover --machines > "$scratch/snapshot.json"
+  python3 -I fetch.py --bin "$PWD/tools/demo-pohunek" --discover --machines --no-board > "$scratch/snapshot.json"
   node tests/model.test.js "$scratch/snapshot.json"
+}
+
+# The Managers boundary: fetch.py against the synthetic hofmistr and the answer tool.
+# shellcheck disable=SC2317,SC2329
+gate_board() {
+  python3 -I tests/board_test.py
 }
 
 # shellcheck disable=SC2317,SC2329
@@ -94,10 +100,11 @@ gate_changelog_tests() {
   python3 -I tests/changelog_test.py
 }
 
-export -f gate_model gate_fetch gate_manifest gate_symlinks shell_files gate_shell gate_onboard gate_changelog gate_changelog_tests
+export -f gate_model gate_fetch gate_board gate_manifest gate_symlinks shell_files gate_shell gate_onboard gate_changelog gate_changelog_tests
 
 run_gate model gate_model
 run_gate fetch gate_fetch
+run_gate board gate_board
 run_gate manifest gate_manifest
 run_gate symlinks gate_symlinks
 run_gate shell gate_shell
