@@ -253,6 +253,19 @@ def main():
         check("with no rows", board.get("items") == [], repr(board.get("items")))
         check("and every row counted as dropped", board.get("dropped") == 3, repr(board.get("dropped")))
 
+        print("a row whose kind is not a string")
+        wrong_kind = tmp / "wrong-kind-hofmistr"
+        stub(wrong_kind, "import json\n"
+                         "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8800', 'items': [\n"
+                         "  {'type': ['question'], 'id': 'q-9a01'},\n"
+                         "  {'type': 'run', 'id': 'x-9a02', 'order': 1, 'title': 'Nightly report',\n"
+                         "   'run': {'id': 'x-9a02', 'status': 'failed'}}]}}))\n")
+        board = run_fetch(home, "--hofmistr", str(wrong_kind)).get("board", {})
+        check("a non-string kind does not crash the read", board.get("state") == "ok", repr(board.get("state")))
+        check("the valid row survives", [row.get("id") for row in board.get("items", [])] == ["x-9a02"],
+              repr(board.get("items")))
+        check("and the non-string row is counted as dropped", board.get("dropped") == 1, repr(board.get("dropped")))
+
         print("a board that hides a field")
         hidden = tmp / "hidden-hofmistr"
         stub(hidden, "import json\n"

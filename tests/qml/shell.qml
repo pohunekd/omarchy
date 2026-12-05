@@ -604,6 +604,55 @@ ShellRoot {
       check("a read that dropped every row keeps the header", barPanel.boardSection !== null, true)
       check("and shows the dropped count", barPanel.boardSection ? barPanel.boardSection.dropped : -1, 4)
 
+      // Production applies a board read from boardProc, not from the session
+      // snapshot. Drive its finished signal so the exit/JSON handling and the
+      // header labels are checked on the path the panel actually uses.
+      console.log("board process handler")
+      function boardProcess() {
+        var list = svc.data || []
+        for (var i = 0; i < list.length; i++) if (list[i].objectName === "boardProc") return list[i]
+        return null
+      }
+      function boardHeaderRow() {
+        return findAll(barPanel.panelContent, function(i) {
+          try { return isEntry(i) && i.entry.row === undefined && i.entry.section && i.entry.section.kind === "board" }
+          catch (e) { return false }
+        })[0]
+      }
+      function headerHasText(text) {
+        var header = boardHeaderRow()
+        return header ? findAll(header, function(i) {
+          try { return i.visible === true && i.text === text } catch (e) { return false }
+        }).length : 0
+      }
+      var boardProcessItem = boardProcess()
+      check("the board process is reachable", boardProcessItem !== null, true)
+      svc.applyBoard({ state: "missing" }, Date.now())
+      check("the board is hidden before the crash", barPanel.boardSection, null)
+      if (boardProcessItem) boardProcessItem.finished("", 1)
+      check("a crashed board read is an error", svc.board.state, "error")
+      check("with the exit code", svc.board.error, "exit_1")
+      check("and a reason", svc.board.message.indexOf("1") >= 0, true)
+      check("the first failed read keeps the header", barPanel.boardSection !== null, true)
+      check("with no rows", barPanel.boardSection ? barPanel.boardSection.count : -1, 0)
+      barPanel.open()
+      check("the header is in the panel", boardHeaderRow() !== undefined, true)
+      check("the header shows the failed read's reason", headerHasText(svc.board.message), 1)
+
+      svc.applyBoard(JSON.parse(boardSnapshot).board, Date.now())
+      check("a good board is listed again", barPanel.boardSection ? barPanel.boardSection.count : -1, 3)
+      if (boardProcessItem) boardProcessItem.finished("not json", 0)
+      check("unparsable board output is an error", svc.board.state, "error")
+      check("with the parse reason", svc.board.error, "invalid_json")
+      check("and keeps the last rows", barPanel.boardSection ? barPanel.boardSection.count : -1, 3)
+      check("but marks them stale", barPanel.boardSection ? barPanel.boardSection.stale : false, true)
+      var staleFit = rowDelegate("q-1a01")
+      check("answering is off after a broken read", chipsIn(staleFit, barPanel.t("board.answer")).length, 0)
+      check("answerBoard refuses too", svc.answerBoard(staleFit ? staleFit.entry.row : fit, { lane: 1, ok: true, name: "x" }), false)
+      if (boardProcessItem) boardProcessItem.finished("{}", 0)
+      check("a read without a board block is an error", svc.board.error, "invalid_envelope")
+      check("and its reason is shown", headerHasText(svc.board.message), 1)
+
       console.log(failures === 0 ? "ALL OK" : failures + " FAILED")
       Qt.quit()
     }

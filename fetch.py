@@ -338,6 +338,10 @@ def slim_board_item(raw, order):
     if not isinstance(raw, dict):
         return None
     kind = raw.get("type")
+    # A JSON object or array is not a board kind: looking it up in the map
+    # raises TypeError and would take the whole read down with it.
+    if not isinstance(kind, str):
+        return None
     pattern = BOARD_ID_RE.get(kind)
     ident = raw.get("id")
     if not pattern or not isinstance(ident, str) or not pattern.match(ident):

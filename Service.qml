@@ -248,6 +248,29 @@ Item {
     }
   }
 
+  // The board process has its own exit status and stdout: a crash or a
+  // non-JSON answer must become a visible error, not leave the last board
+  // looking fresh. The code is kept for the reason line and the tests.
+  function applyBoardProcess(out, code) {
+    if (code !== 0) {
+      applyBoard({ state: "error", error: "exit_" + code,
+                   message: "the board read exited with code " + code }, Date.now())
+      return
+    }
+    var doc = null
+    try { doc = JSON.parse(out) } catch (e) {
+      applyBoard({ state: "error", error: "invalid_json",
+                   message: "the board read returned invalid JSON" }, Date.now())
+      return
+    }
+    if (doc && !Array.isArray(doc.board) && doc.board && typeof doc.board === "object") {
+      applyBoard(doc.board, Date.now())
+      return
+    }
+    applyBoard({ state: "error", error: "invalid_envelope",
+                 message: "the board read had no board block" }, Date.now())
+  }
+
   function applySnapshot(out, code) {
     loaded = true
     if (code === 127) {
@@ -663,12 +686,8 @@ Item {
 
   CliProcess {
     id: boardProc
-    onFinished: function(out, code) {
-      if (code !== 0) return
-      var doc = null
-      try { doc = JSON.parse(out) } catch (e) { return }
-      if (doc && doc.board && typeof doc.board === "object") root.applyBoard(doc.board, Date.now())
-    }
+    objectName: "boardProc"
+    onFinished: function(out, code) { root.applyBoardProcess(out, code) }
   }
 
   CliProcess {
