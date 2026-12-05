@@ -100,6 +100,10 @@ def main():
         print("unreachable")
         snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "unreachable"})
         check("an unreachable board keeps its error", snap.get("board", {}).get("state") == "unreachable", repr(snap.get("board", {}).get("state")))
+        check("and its reason", snap.get("board", {}).get("error") != "", repr(snap.get("board")))
+        check("with no rows and none dropped",
+              (snap.get("board", {}).get("items"), snap.get("board", {}).get("dropped")) == (None, 0),
+              repr(snap.get("board")))
 
         print("no URL")
         snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "no-url"})
@@ -107,7 +111,7 @@ def main():
 
         print("no board")
         snap = run_fetch(home, "--no-board")
-        check("--no-board never calls hofmistr", snap.get("board", {}).get("state") == "missing", repr(snap.get("board", {}).get("state")))
+        check("--no-board never reads the board", "board" not in snap, repr(snap.get("board")))
 
         print("hostile board")
         snap = run_fetch(home, "--hofmistr", str(DEMO_HOFMISTR), env={"DEMO_HOFMISTR_MODE": "hostile"})
@@ -129,6 +133,9 @@ def main():
         stub(broken, 'import sys\nsys.stdout.buffer.write(b\'{\"ok\":{\"items\":[]}}\\xff\')\n')
         snap = run_fetch(home, "--hofmistr", str(broken))
         check("invalid UTF-8 is an error, not a crash", snap.get("board", {}).get("state") == "error", repr(snap.get("board", {}).get("state")))
+        check("a broken read keeps the CLI's reason",
+              snap.get("board", {}).get("error", "") != "", repr(snap.get("board")))
+        check("and dropped no rows", snap.get("board", {}).get("dropped") == 0, repr(snap.get("board")))
 
         huge = tmp / "huge-hofmistr"
         stub(huge, "import json, sys\n"
@@ -232,6 +239,19 @@ def main():
         board = run_fetch(home, "--hofmistr", str(liar)).get("board", {})
         check("a row whose nested id disagrees is dropped",
               [row.get("id") for row in board.get("items", [])] == ["x-5e03"], repr(board.get("items")))
+        check("and counted as dropped", board.get("dropped") == 1, repr(board.get("dropped")))
+
+        print("a read whose rows all failed validation")
+        invalid = tmp / "invalid-rows-hofmistr"
+        stub(invalid, "import json\n"
+                      "print(json.dumps({'ok': {'url': 'http://127.0.0.1:8799', 'items': [\n"
+                      "  {'type': 'question', 'id': 'Q-BAD'},\n"
+                      "  {'type': 'question', 'id': 'q-1a00', 'question': {'id': 'q-1a01'}},\n"
+                      "  {'type': 'unknown', 'id': 'z-1a02'}]}}))\n")
+        board = run_fetch(home, "--hofmistr", str(invalid)).get("board", {})
+        check("a read that kept no row is still ok", board.get("state") == "ok", repr(board.get("state")))
+        check("with no rows", board.get("items") == [], repr(board.get("items")))
+        check("and every row counted as dropped", board.get("dropped") == 3, repr(board.get("dropped")))
 
         print("a board that hides a field")
         hidden = tmp / "hidden-hofmistr"
@@ -297,6 +317,18 @@ def main():
         board = snap.get("board", {})
         check("the read still gives up", board.get("state") == "unreachable", repr(board.get("state")))
         check("and says it timed out", board.get("error") == "timeout", repr(board.get("error")))
+
+        print("the board read on its own")
+        snap = run_fetch(home, "--board-only", "--hofmistr", str(DEMO_HOFMISTR))
+        check("--board-only prints only the board", list(snap) == ["board"], repr(list(snap)))
+        check("and reads it", snap.get("board", {}).get("state") == "ok", repr(snap.get("board")))
+        # The session poll asks without a board, so it can never wait for one.
+        snap = run_fetch(home, "--no-board", "--hofmistr", str(hung))
+        check("the session read leaves the board out", "board" not in snap, repr(snap.get("board")))
+        snap = run_fetch(home, "--board-only", "--board-timeout", "1", "--hofmistr", str(hung))
+        check("--board-only keeps the board timeout", snap.get("board", {}).get("state") == "unreachable",
+              repr(snap.get("board")))
+        check("and the timeout's reason", snap.get("board", {}).get("error") == "timeout", repr(snap.get("board")))
 
         print("answer tool")
         state = tmp / "state"

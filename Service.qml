@@ -64,7 +64,7 @@ Item {
   // The last good read stays listed, dimmed with its age, while the board
   // cannot be reached. A missing hofmistr, or another user's board, hides the
   // section.
-  property var board: ({ state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" })
+  property var board: ({ state: "missing", url: "", rows: [], more: 0, dropped: 0, readAt: 0, error: "", message: "" })
   readonly property var boardSection: Model.boardSection(board)
 
   // ---- owner layout (view, collapsed sections, own groups, recent projects) ----
@@ -209,8 +209,12 @@ Item {
   signal attentionNeeded(var row)
 
   function refresh(refreshDiscovery) {
+    // The board has its own process: a board that accepts the connection and
+    // never replies may stretch its own read, but never the session poll.
+    refreshBoard()
     if (fetchProc.running) return
-    var argv = ["python3", "-I", pluginDir + "/fetch.py", "--bin", root.command, "--hofmistr", root.hofmistrCommand]
+    var argv = ["python3", "-I", pluginDir + "/fetch.py", "--bin", root.command, "--hofmistr", root.hofmistrCommand,
+                "--no-board"]
     if (extraHosts !== "") argv.push("--hosts", extraHosts)
     if (discover) argv.push("--discover")
     if (refreshDiscovery) argv.push("--refresh-discovery")
@@ -219,11 +223,37 @@ Item {
     fetchProc.begin(argv)
   }
 
+  function refreshBoard() {
+    if (boardProc.running) return
+    boardProc.begin(["python3", "-I", pluginDir + "/fetch.py", "--board-only",
+                     "--hofmistr", root.hofmistrCommand])
+  }
+
+  // One board read lands here: an answer from the board's own process, or a
+  // snapshot that carried one. A missing hofmistr or another user's board
+  // clears the section; any other failure keeps the last rows and their age.
+  function applyBoard(b, readAt) {
+    if (!b || typeof b !== "object") return
+    var state = ["ok", "missing", "unauthorized", "unreachable", "error"].indexOf(b.state) >= 0 ? b.state : "error"
+    if (state === "ok") {
+      var rows = Model.boardRows(b)
+      board = { state: "ok", url: Model.boardBase(b.url), rows: rows, more: Number(b.more) || 0,
+                dropped: Model.boardDropped(b, rows), readAt: readAt, error: "", message: "" }
+    } else if (state === "missing" || state === "unauthorized") {
+      board = { state: state, url: "", rows: [], more: 0, dropped: 0, readAt: 0,
+                error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
+    } else {
+      board = { state: state, url: board.url, rows: board.rows, more: board.more, dropped: board.dropped,
+                readAt: board.readAt, error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
+    }
+  }
+
   function applySnapshot(out, code) {
     loaded = true
     if (code === 127) {
+      // The board has its own process and its own missing/error states; a
+      // missing pohunek must not clear the last board read.
       installed = false; hosts = []; rows = []; counts = Model.summary([], false, 0)
-      board = { state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" }
       return
     }
     var snap
@@ -255,25 +285,9 @@ Item {
                   latencyMs: h.latencyMs || 0, count: sessions.length, local: !!h.local,
                   endedOmitted: h.endedOmitted || 0 })
     }
-    // Keep the last good board rows while the board is unreachable; a missing
-    // hofmistr or another user's board clears them so no half-rendered list
-    // stays behind.
-    if (snap.board && typeof snap.board === "object") {
-      var b = snap.board
-      var state = ["ok", "missing", "unauthorized", "unreachable", "error"].indexOf(b.state) >= 0 ? b.state : "error"
-      if (state === "ok") {
-        board = { state: "ok", url: Model.boardBase(b.url), rows: Model.boardRows(b), more: Number(b.more) || 0,
-                  readAt: t0, error: "", message: "" }
-      } else if (state === "missing" || state === "unauthorized") {
-        board = { state: state, url: "", rows: [], more: 0, readAt: 0,
-                  error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
-      } else {
-        board = { state: state, url: board.url, rows: board.rows, more: board.more, readAt: board.readAt,
-                  error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
-      }
-    } else {
-      board = { state: "missing", url: "", rows: [], more: 0, readAt: 0, error: "", message: "" }
-    }
+    // A snapshot without a board block leaves the last read alone: the
+    // session poll asks with --no-board and the board arrives on its own.
+    if (snap.board && typeof snap.board === "object") applyBoard(snap.board, t0)
     for (var t in lastGood) if (!good[t] && lastGood[t]) good[t] = lastGood[t]
     lastGood = good
 
@@ -645,6 +659,16 @@ Item {
   CliProcess {
     id: fetchProc
     onFinished: function(out, code) { root.applySnapshot(out, code) }
+  }
+
+  CliProcess {
+    id: boardProc
+    onFinished: function(out, code) {
+      if (code !== 0) return
+      var doc = null
+      try { doc = JSON.parse(out) } catch (e) { return }
+      if (doc && doc.board && typeof doc.board === "object") root.applyBoard(doc.board, Date.now())
+    }
   }
 
   CliProcess {

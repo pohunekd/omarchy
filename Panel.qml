@@ -1103,6 +1103,12 @@ Panel {
           color: root.dim
           font.pixelSize: Style.font.caption
         }
+        Label {
+          visible: header.sec && header.sec.kind === "board" && header.sec.dropped > 0
+          text: header.sec ? root.t("board.dropped").arg(Commons.I18n.formatNumber(header.sec.dropped)) : ""
+          color: root.dim
+          font.pixelSize: Style.font.caption
+        }
         Chip {
           visible: header.sec && header.sec.kind === "board" && header.sec.url !== ""
           text: root.t("board.open") + " ↗"

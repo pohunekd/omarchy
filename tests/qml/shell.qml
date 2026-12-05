@@ -572,6 +572,38 @@ ShellRoot {
       check("the kept rows keep their manager", barPanel.boardSection ? barPanel.boardSection.nodes[0].row.manager : "", "demo")
       check("the kept rows say they are stale", barPanel.boardSection ? barPanel.boardSection.stale : false, true)
 
+      // The session poll runs with --no-board, so its snapshot must leave the
+      // board alone; the board's own read lands separately and updates it.
+      function workingSnapshot(board) {
+        var snap = { installed: true, hosts: [
+          { target: "local", label: "workstation", local: true, reachable: true, notifications: [],
+            sessions: [ session("s-m1", { activity: "working" }) ] } ] }
+        if (board !== undefined) snap.board = board
+        return JSON.stringify(snap)
+      }
+      svc.applySnapshot(workingSnapshot(), 0)
+      check("a session-only snapshot leaves the board", barPanel.boardSection ? barPanel.boardSection.count : -1, 3)
+      svc.applyBoard({ state: "ok", url: "http://127.0.0.1:8791", more: 0, dropped: 1, items: [
+        { type: "run", id: "x-3c01", order: 0, title: "Nightly", detail: "", body: "", bodyClipped: false,
+          grantScope: "", fields: [], fieldsComplete: true } ] }, Date.now())
+      check("a board read that lands later updates the section",
+            barPanel.boardSection ? barPanel.boardSection.count : -1, 1)
+      check("and counts the rows it dropped", barPanel.boardSection ? barPanel.boardSection.dropped : -1, 1)
+
+      svc.applySnapshot(workingSnapshot({ state: "missing" }), 0)
+      check("missing hofmistr still hides managers", barPanel.boardSection, null)
+      svc.applySnapshot(workingSnapshot({ state: "error", error: "invalid_envelope", message: "" }), 0)
+      check("an error with no rows keeps the header", barPanel.boardSection !== null, true)
+      check("and says the CLI's reason", barPanel.boardSection ? barPanel.boardSection.error : "", "invalid_envelope")
+      check("with no rows", barPanel.boardSection ? barPanel.boardSection.count : -1, 0)
+      svc.applySnapshot(workingSnapshot({ state: "missing" }), 0)
+      svc.applySnapshot(workingSnapshot({ state: "unreachable", error: "timeout", message: "" }), 0)
+      check("an unreachable board with no rows keeps the header", barPanel.boardSection !== null, true)
+      check("and says it timed out", barPanel.boardSection ? barPanel.boardSection.error : "", "timeout")
+      svc.applySnapshot(workingSnapshot({ state: "ok", url: "http://127.0.0.1:8791", more: 0, dropped: 4, items: [] }), 0)
+      check("a read that dropped every row keeps the header", barPanel.boardSection !== null, true)
+      check("and shows the dropped count", barPanel.boardSection ? barPanel.boardSection.dropped : -1, 4)
+
       console.log(failures === 0 ? "ALL OK" : failures + " FAILED")
       Qt.quit()
     }

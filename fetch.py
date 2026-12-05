@@ -393,7 +393,7 @@ def board_snapshot(command, timeout):
     """The owner's needs, as the hofmistr CLI reports them."""
     binary = shutil.which(os.path.expanduser(command)) if command else None
     if not binary:
-        return {"state": "missing"}
+        return {"state": "missing", "dropped": 0}
     ok, code, message = run([binary, "needs", "--json"], timeout)
     if ok is None:
         # The board's socket refuses this user: the board is another user's.
@@ -403,16 +403,21 @@ def board_snapshot(command, timeout):
             state = "unreachable"
         else:
             state = "error"
-        return {"state": state, "error": code, "message": message}
+        return {"state": state, "error": code, "message": message, "dropped": 0}
     if not isinstance(ok, dict) or not isinstance(ok.get("items"), list):
-        return {"state": "error", "error": "invalid_envelope", "message": ""}
+        return {"state": "error", "error": "invalid_envelope", "message": "", "dropped": 0}
+    scanned = ok["items"][:BOARD_MAX_ROWS_SCANNED]
     found = []
-    for order, raw in enumerate(ok["items"][:BOARD_MAX_ROWS_SCANNED]):
+    for order, raw in enumerate(scanned):
         entry = slim_board_item(raw, order)
         if entry:
             found.append(entry)
+    # A row that fails the id, shape or nested-id checks is dropped here. The
+    # count travels with the read so a board whose whole list failed validation
+    # cannot look like a board with nothing to ask.
     return {"state": "ok", "url": board_url(ok.get("url")), "items": found[:BOARD_MAX_ITEMS],
-            "more": max(0, len(found) - BOARD_MAX_ITEMS), "error": "", "message": ""}
+            "more": max(0, len(found) - BOARD_MAX_ITEMS), "dropped": len(scanned) - len(found),
+            "error": "", "message": ""}
 
 
 def main():
@@ -420,6 +425,8 @@ def main():
     parser.add_argument("--bin", default="pohunek")
     parser.add_argument("--hofmistr", default="hofmistr", help="hofmistr CLI for the Managers section")
     parser.add_argument("--no-board", action="store_true", help="skip the hofmistr needs read")
+    parser.add_argument("--board-only", action="store_true",
+                        help="print only the hofmistr needs read, so a slow board cannot hold back the hosts")
     parser.add_argument("--hosts", default="", help="comma separated extra host targets")
     parser.add_argument("--discover", action="store_true", help="add reachable pohunek peers of the overlay")
     parser.add_argument("--refresh-discovery", action="store_true", help="re-probe the overlay instead of the cache")
@@ -429,6 +436,12 @@ def main():
     parser.add_argument("--machines", action="store_true", help="include herdr machines and the overlay")
     parser.add_argument("--form", default="", help="print agents and projects of one host instead")
     args = parser.parse_args()
+    board_timeout = args.board_timeout or max(args.timeout, BOARD_READ_TIMEOUT_S)
+
+    if args.board_only:
+        board = {"state": "missing", "dropped": 0} if args.no_board else board_snapshot(args.hofmistr, board_timeout)
+        print(json.dumps({"board": board}, separators=(",", ":")))
+        return 0
 
     binary = shutil.which(os.path.expanduser(args.bin))
     if not binary:
@@ -471,23 +484,27 @@ def main():
         hosts[0]["label"] = clean(os.uname().nodename.split(".")[0], 40) or "local"
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(hosts) + 1)) as pool:
-        board_timeout = args.board_timeout or max(args.timeout, BOARD_READ_TIMEOUT_S)
         board_future = None if args.no_board else pool.submit(board_snapshot, args.hofmistr, board_timeout)
         results = list(pool.map(lambda h: fetch_host(binary, h, args.timeout), hosts))
-        board = board_future.result() if board_future else {"state": "missing"}
+        board = board_future.result() if board_future else None
 
     extra = {}
     if args.machines:
         extra = {"machines": herdr_machines(5), "overlay": overlay_provider()}
 
-    print(json.dumps({
+    snapshot = {
         **extra,
         "installed": True,
         "generatedAt": int(time.time() * 1000),
         "idleThresholdSecs": idle_threshold,
         "hosts": results,
-        "board": board,
-    }, separators=(",", ":")))
+    }
+    # --no-board omits the block instead of reporting the board missing: the
+    # caller (Service.qml) keeps the last read and asks for the board in its
+    # own process.
+    if board is not None:
+        snapshot["board"] = board
+    print(json.dumps(snapshot, separators=(",", ":")))
     return 0
 
 

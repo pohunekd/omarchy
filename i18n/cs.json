@@ -128,6 +128,7 @@
  "board.staleLong": "Board není dostupný, proto je odesílání vypnuté. Poslední načtení zůstává zobrazené.",
  "board.lastRead": "načteno %1",
  "board.more": "ještě %1",
+ "board.dropped": "%1 vynecháno",
  "board.answerTitle": "Odpověď",
  "board.answerHint": "Odpověď se otevře v plovoucím terminálu: ukáže, co se odešle, a jednou se zeptá, než hofmistr zapíše.",
  "board.yes": "Ano",

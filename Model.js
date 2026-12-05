@@ -428,11 +428,26 @@ function boardRows(board) {
   return rows
 }
 
-// The panel's Managers block, or null when there is nothing to show. Stale
-// rows stay listed with their last read time when the board dropped off.
+// How many rows a read left out: what fetch.py counted as failed validation,
+// plus a row this build could not turn into a row.
+function boardDropped(board, rows) {
+  var counted = board && typeof board === "object" ? Number(board.dropped) : 0
+  var fetched = board && Array.isArray(board.items) ? board.items.length : 0
+  var built = Array.isArray(rows) ? rows.length : 0
+  return Math.max(0, counted || 0) + Math.max(0, fetched - built)
+}
+
+// The panel's Managers block, or null when there is nothing to show. A missing
+// hofmistr and another user's board hide the section. A failed read and a read
+// whose rows all failed validation keep the header so the reason and the count
+// stay visible instead of looking like a board with nothing pending.
 function boardSection(board) {
-  if (!board || !Array.isArray(board.rows) || board.rows.length === 0) return null
-  var stale = board.state !== "ok"
+  if (!board || !Array.isArray(board.rows)) return null
+  var state = typeof board.state === "string" ? board.state : "error"
+  if (state === "missing" || state === "unauthorized") return null
+  var stale = state !== "ok"
+  var dropped = Math.max(0, Number(board.dropped) || 0)
+  if (board.rows.length === 0 && !stale && dropped === 0) return null
   var nodes = board.rows.map(function(row) {
     var copy = {}
     for (var field in row) copy[field] = row[field]
@@ -441,7 +456,8 @@ function boardSection(board) {
   })
   return { id: "board", kind: "board", name: "", rows: board.rows, nodes: nodes, count: board.rows.length,
            members: board.rows.length, collapsed: false, url: boardBase(board.url), readAt: Number(board.readAt) || 0,
-           stale: stale, more: Math.max(0, Number(board.more) || 0) }
+           stale: stale, more: Math.max(0, Number(board.more) || 0), dropped: dropped,
+           error: clip(board.error, 64), message: clip(board.message, 240) }
 }
 
 // The Managers block sits below the sessions' Needs you section, at the top
@@ -1183,7 +1199,7 @@ if (typeof module !== "undefined") {
     groupNames: groupNames, ageParts: ageParts, pushRecent: pushRecent, filterCount: filterCount,
     fuzzyScore: fuzzyScore, fuzzyFilter: fuzzyFilter, FUZZY_THRESHOLD: FUZZY_THRESHOLD,
     validBoardUrl: validBoardUrl, boardBase: boardBase, boardIdOk: boardIdOk, boardItem: boardItem,
-    boardRows: boardRows, boardSection: boardSection, withBoard: withBoard, boardInputs: boardInputs,
+    boardRows: boardRows, boardSection: boardSection, boardDropped: boardDropped, withBoard: withBoard, boardInputs: boardInputs,
     boardValues: boardValues, utf8Hex: utf8Hex,
     onboardAgents: onboardAgents, onboardingCard: onboardingCard, onboardingRecordLaunched: onboardingRecordLaunched,
     onboardRequirement: onboardRequirement, newSessionFailure: newSessionFailure,

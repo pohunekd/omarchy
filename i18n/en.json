@@ -122,6 +122,7 @@
  "board.staleLong": "The board is not reachable, so sending is switched off. The last read stays listed.",
  "board.lastRead": "last read %1",
  "board.more": "%1 more",
+ "board.dropped": "%1 dropped",
  "board.answerTitle": "Answer",
  "board.answerHint": "The answer opens in a floating terminal: it shows what will be sent and asks once before hofmistr writes.",
  "board.yes": "Yes",
