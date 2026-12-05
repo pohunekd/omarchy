@@ -149,6 +149,11 @@ as clipped in the answer page, and a refused answer is shown with the board's
 own message in the terminal. A question holding a field or a choice option this
 build cannot read is answered on the board rather than with half a form.
 
+| | |
+|:-:|:-:|
+| <img src="docs/managers.png" width="260" alt="Managers section listing the board's questions and attention items" /> | <img src="docs/managers-answer.png" width="260" alt="Answer page for a question with a choice, a confirm and a text field" /> |
+| **Managers.** The board's questions and attention items, each with its kind and the manager that raised it; a row the panel can fill answers in place, a row it cannot is answered on the board. | **Answer.** Every field the board declared, the board's recommendation preselected, and the option's note; **Answer** stays off until the form fits, and **Open on board** is always there. |
+
 A short answer travels to the terminal as one hex word. A long answer does not:
 the panel hands the JSON to `tools/hofmistr-answer --prepare` on stdin, the tool
 writes it to a 0600 temporary file, and the terminal reads it with `--file`

@@ -919,7 +919,11 @@ Panel {
     property color tint: root.foreground
     signal clicked()
     implicitHeight: chipLabel.implicitHeight + Style.space(10)
-    implicitWidth: chipRow.implicitWidth + Style.space(20)
+    // The preferred width comes from the text alone. Reading it through
+    // chip.width made the binding settle at the minimum, so every chip
+    // collapsed and the labels overlapped.
+    implicitWidth: chipLabel.implicitWidth + Style.space(20) +
+      (chip.dropdown ? chipCaret.implicitWidth + chipRow.spacing : 0)
     Layout.preferredWidth: implicitWidth
     radius: height / 2
     color: selected ? Qt.rgba(tint.r, tint.g, tint.b, 0.22) : (chipArea.containsMouse ? root.chipFill : "transparent")
@@ -933,14 +937,15 @@ Panel {
       Label {
         id: chipLabel
         text: chip.text
-        width: Math.min(implicitWidth, chip.width - Style.space(16) - (chip.dropdown ? Style.space(14) : 0))
+        width: Math.min(chipLabel.implicitWidth,
+                        chip.width - Style.space(16) - (chip.dropdown ? chipCaret.implicitWidth + chipRow.spacing : 0))
         // A chip capped by its container (a long board option) elides rather
         // than cutting the glyphs.
         elide: Text.ElideRight
         font.pixelSize: Style.font.bodySmall
         color: chip.tint
       }
-      Label { visible: chip.dropdown; text: "▾"; font.pixelSize: Style.font.caption; color: root.dim; anchors.verticalCenter: parent.verticalCenter }
+      Label { id: chipCaret; visible: chip.dropdown; text: "▾"; font.pixelSize: Style.font.caption; color: root.dim; anchors.verticalCenter: parent.verticalCenter }
     }
     MouseArea { id: chipArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: chip.clicked() }
   }
