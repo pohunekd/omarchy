@@ -305,6 +305,257 @@ function filterCount(filters) {
   return (f.states && f.states.length ? 1 : 0) + (f.project ? 1 : 0) + (f.host ? 1 : 0) + (f.query ? 1 : 0)
 }
 
+// --- Managers (board) ------------------------------------------------------
+
+// The board's Needs you collection comes through the hofmistr CLI. Text is
+// inert here: ids must match their kind's shape, field names are identifiers,
+// and only loopback board URLs may reach xdg-open.
+var BOARD_URL_RE = /^(https?):\/\/(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})\/?$/i
+var BOARD_KINDS = { question: "q", request: "rq", run: "x", backlog: "b" }
+var BOARD_FIELD_RE = /^[A-Za-z0-9._-]{1,64}$/
+function boardUnsafeField(name) { return name === "__proto__" || name === "constructor" || name === "prototype" }
+var BOARD_MAX_ITEMS = 200
+var BOARD_MAX_FIELDS = 16
+var BOARD_MAX_OPTIONS = 64
+// The board takes an option value up to its label limit (500 by default) and a
+// plain-string option carries the whole sentence, so a value at that length is
+// a real option, not a reason to drop it.
+var BOARD_OPTION_VALUE_MAX = 500
+var BOARD_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/
+
+function validBoardUrl(url) {
+  var text = typeof url === "string" ? url.trim() : ""
+  var match = BOARD_URL_RE.exec(text)
+  if (!match) return false
+  var port = parseInt(match[3], 10)
+  return port >= 1 && port <= 65535
+}
+
+function boardBase(url) { return validBoardUrl(url) ? String(url).trim().replace(/\/+$/, "") : "" }
+
+function boardIdOk(kind, id) {
+  var prefix = BOARD_KINDS[kind]
+  if (!prefix || typeof id !== "string" || id.length < prefix.length + 2 || id.length > 70) return false
+  if (id.slice(0, prefix.length + 1) !== prefix + "-") return false
+  return /^[0-9a-f]+$/.test(id.slice(prefix.length + 1))
+}
+
+// One exact value the board gave (an option value): kept as is, never cleaned.
+function boardValueOk(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= BOARD_OPTION_VALUE_MAX &&
+    !BOARD_CONTROL_RE.test(value)
+}
+
+function boardField(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var name = typeof raw.name === "string" ? raw.name : ""
+  if (!BOARD_FIELD_RE.test(name) || boardUnsafeField(name)) return null
+  var field = { name: name, label: clip(raw.label, 80), required: raw.required !== false, type: "unsupported" }
+  if (raw.type === "boolean") {
+    field.type = "boolean"
+  } else if (raw.type === "text" && raw.multiline !== true) {
+    field.type = "text"
+    var max = Number(raw.maxLength)
+    field.maxLength = isFinite(max) && max >= 1 && Math.floor(max) === max ? Math.min(max, 100000) : 0
+  } else if (raw.type === "choice" && raw.multiple !== true) {
+    var options = []
+    var listed = Array.isArray(raw.options) ? raw.options : []
+    var unreadable = listed.length > BOARD_MAX_OPTIONS
+    for (var i = 0; i < listed.length && i < BOARD_MAX_OPTIONS; i++) {
+      var option = listed[i]
+      if (!option || !boardValueOk(option.value)) { unreadable = true; continue }
+      options.push({ value: option.value, label: clip(option.label, 80) || option.value, note: clip(option.note, 200) })
+    }
+    // A partial option list would offer the owner a choice the board never
+    // asked, so a field with any unreadable or left-out option stays
+    // unanswerable here.
+    if (options.length > 0 && !unreadable) {
+      field.type = "choice"
+      field.options = options
+      field.recommended = -1
+      var recommended = typeof raw.recommended === "string" ? raw.recommended : ""
+      for (var r = 0; r < options.length; r++) if (options[r].value === recommended) { field.recommended = r; break }
+      field.why = clip(raw.why, 300)
+    }
+  }
+  return field
+}
+
+// One row of the board's Needs you collection, or null when it cannot be
+// shown safely (unknown kind, malformed id, duplicate field name).
+function boardItem(raw) {
+  if (!raw || typeof raw !== "object" || !boardIdOk(raw.type, raw.id)) return null
+  var fields = []
+  if (raw.type === "question" && Array.isArray(raw.fields)) {
+    var seen = {}
+    for (var i = 0; i < raw.fields.length && fields.length < BOARD_MAX_FIELDS; i++) {
+      var field = boardField(raw.fields[i])
+      if (!field || seen[field.name]) continue
+      seen[field.name] = true
+      fields.push(field)
+    }
+  }
+  var item = {
+    key: "board:" + raw.id,
+    id: raw.id,
+    kind: raw.type,
+    title: clip(raw.title, 240),
+    manager: clip(raw.detail, 80),
+    body: raw.type === "question" ? clip(raw.body, 4000) : "",
+    bodyClipped: raw.type === "question" && raw.bodyClipped === true,
+    grantScope: clip(raw.grantScope, 80),
+    fields: fields,
+    // A field the board declared but this build could not read makes the row
+    // unanswerable: the panel would otherwise send a form the board never saw.
+    fieldsComplete: raw.fieldsComplete !== false,
+    order: Number(raw.order) || 0,
+    stale: false,
+    answerable: false
+  }
+  item.answerable = item.kind === "question" && item.grantScope === "" && item.fields.length > 0 &&
+    item.fieldsComplete && item.fields.every(function(field) { return field.type !== "unsupported" })
+  return item
+}
+
+function boardRows(board) {
+  if (!board || board.state !== "ok" || !Array.isArray(board.items)) return []
+  var rows = []
+  for (var i = 0; i < board.items.length && rows.length < BOARD_MAX_ITEMS; i++) {
+    var item = boardItem(board.items[i])
+    if (item) rows.push(item)
+  }
+  rows.sort(function(a, b) { return a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) })
+  return rows
+}
+
+// How many rows a read left out: what fetch.py counted as failed validation,
+// plus a row this build could not turn into a row.
+function boardDropped(board, rows) {
+  var counted = board && typeof board === "object" ? Number(board.dropped) : 0
+  var fetched = board && Array.isArray(board.items) ? board.items.length : 0
+  var built = Array.isArray(rows) ? rows.length : 0
+  return Math.max(0, counted || 0) + Math.max(0, fetched - built)
+}
+
+// The panel's Managers block, or null when there is nothing to show. A missing
+// hofmistr and another user's board hide the section. A failed read and a read
+// whose rows all failed validation keep the header so the reason and the count
+// stay visible instead of looking like a board with nothing pending.
+function boardSection(board) {
+  if (!board || !Array.isArray(board.rows)) return null
+  var state = typeof board.state === "string" ? board.state : "error"
+  if (state === "missing" || state === "unauthorized") return null
+  var stale = state !== "ok"
+  var dropped = Math.max(0, Number(board.dropped) || 0)
+  if (board.rows.length === 0 && !stale && dropped === 0) return null
+  var nodes = board.rows.map(function(row) {
+    var copy = {}
+    for (var field in row) copy[field] = row[field]
+    copy.stale = stale
+    return { row: copy, depth: 0, open: true, collapsed: false, tree: false }
+  })
+  return { id: "board", kind: "board", name: "", rows: board.rows, nodes: nodes, count: board.rows.length,
+           members: board.rows.length, collapsed: false, url: boardBase(board.url), readAt: Number(board.readAt) || 0,
+           stale: stale, more: Math.max(0, Number(board.more) || 0), dropped: dropped,
+           error: clip(board.error, 64), message: clip(board.message, 240) }
+}
+
+// The Managers block sits below the sessions' Needs you section, at the top
+// while no session waits. The sessions' own list keeps its shape.
+function withBoard(sectionList, board) {
+  var out = (sectionList || []).slice()
+  if (!board) return out
+  if (out.length > 0 && out[0].kind === "needs") out.splice(1, 0, board)
+  else out.unshift(board)
+  return out
+}
+
+// A list a row carries: a plain array from JSON, or the QVariantList a QML
+// delegate hands back once the row crossed its `entry` property. Both count and
+// index the same way, so board code must accept the second as well.
+function boardArray(value) {
+  return value && typeof value === "object" && typeof value.length === "number" ? value : null
+}
+
+// The dialog's starting inputs: a recommended choice is preselected.
+function boardInputs(item) {
+  var inputs = {}
+  var fields = item ? boardArray(item.fields) : null
+  if (!fields) return inputs
+  for (var i = 0; i < fields.length; i++) {
+    var field = fields[i]
+    if (field && field.type === "choice" && field.recommended >= 0) inputs[field.name] = field.recommended
+  }
+  return inputs
+}
+
+// The answer `values` object, or why it cannot be sent yet. Never carries
+// board text in a reason.
+function boardValues(item, inputs) {
+  var fields = item ? boardArray(item.fields) : null
+  if (!item || item.answerable !== true || !fields) return { ok: false, reason: "unsupported" }
+  var values = {}
+  for (var i = 0; i < fields.length; i++) {
+    var field = fields[i]
+    var input = inputs ? inputs[field.name] : undefined
+    if (field.type === "text") {
+      var text = typeof input === "string" ? input : ""
+      if (/[\r\n]/.test(text)) return { ok: false, reason: "invalid" }
+      if (field.maxLength > 0 && text.length > field.maxLength) return { ok: false, reason: "invalid" }
+      if (text.trim() === "") {
+        if (field.required) return { ok: false, reason: "incomplete" }
+        continue
+      }
+      values[field.name] = text
+    } else if (field.type === "boolean") {
+      if (typeof input !== "boolean") {
+        if (field.required) return { ok: false, reason: "incomplete" }
+        continue
+      }
+      values[field.name] = input
+    } else if (field.type === "choice") {
+      if (input === undefined || input === null) {
+        if (field.required) return { ok: false, reason: "incomplete" }
+        continue
+      }
+      if (typeof input !== "number") return { ok: false, reason: "invalid" }
+      var index = input
+      if (!isFinite(index) || Math.floor(index) !== index || index < 0 || index >= field.options.length)
+        return { ok: false, reason: "invalid" }
+      values[field.name] = field.options[index].value
+    } else {
+      return { ok: false, reason: "unsupported" }
+    }
+  }
+  return { ok: true, values: values }
+}
+
+// UTF-8 bytes as lower-case hex: a short answer travels to the floating
+// terminal as one hex word, never as shell text. A long answer uses the
+// 0600-file path instead (see Service.answerBoard).
+function utf8Hex(value) {
+  var text = String(value === undefined || value === null ? "" : value)
+  var out = ""
+  function byte(n) { return (n < 16 ? "0" : "") + n.toString(16) }
+  for (var i = 0; i < text.length; i++) {
+    var cp = text.charCodeAt(i)
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      var next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00)
+        i++
+      } else cp = 0xfffd
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) cp = 0xfffd
+    if (cp < 0x80) out += byte(cp)
+    else if (cp < 0x800) out += byte(0xc0 | (cp >> 6)) + byte(0x80 | (cp & 0x3f))
+    else if (cp < 0x10000)
+      out += byte(0xe0 | (cp >> 12)) + byte(0x80 | ((cp >> 6) & 0x3f)) + byte(0x80 | (cp & 0x3f))
+    else
+      out += byte(0xf0 | (cp >> 18)) + byte(0x80 | ((cp >> 12) & 0x3f)) + byte(0x80 | ((cp >> 6) & 0x3f)) + byte(0x80 | (cp & 0x3f))
+  }
+  return out
+}
+
 // --- Sections --------------------------------------------------------------
 
 function needsOrder(a, b) {
@@ -947,6 +1198,9 @@ if (typeof module !== "undefined") {
     summary: summary, newAttention: newAttention, stateIndex: stateIndex, projects: projects,
     groupNames: groupNames, ageParts: ageParts, pushRecent: pushRecent, filterCount: filterCount,
     fuzzyScore: fuzzyScore, fuzzyFilter: fuzzyFilter, FUZZY_THRESHOLD: FUZZY_THRESHOLD,
+    validBoardUrl: validBoardUrl, boardBase: boardBase, boardIdOk: boardIdOk, boardItem: boardItem,
+    boardRows: boardRows, boardSection: boardSection, boardDropped: boardDropped, withBoard: withBoard, boardInputs: boardInputs,
+    boardValues: boardValues, utf8Hex: utf8Hex,
     onboardAgents: onboardAgents, onboardingCard: onboardingCard, onboardingRecordLaunched: onboardingRecordLaunched,
     onboardRequirement: onboardRequirement, newSessionFailure: newSessionFailure,
     parentIdOf: parentIdOf, subCollapseId: subCollapseId, subOpenMap: subOpenMap, pruneFoldState: pruneFoldState, liveSubKeys: liveSubKeys, buildTrees: buildTrees, sectionNodes: sectionNodes, foldTree: foldTree,

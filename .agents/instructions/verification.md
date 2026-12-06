@@ -7,15 +7,17 @@
 1. `model`: `node tests/model.test.js`
 2. `fetch`: `fetch.py` against `tools/demo-pohunek`, then the model test on the
    snapshot
-3. `manifest`: `tests/manifest_check.py`
-4. `symlinks`: no tracked symlink (git mode 120000); `tests/symlinks_test.py` covers it
-5. `shell`: `bash -n` and `shellcheck` on the bash scripts
-6. `onboard`: `tests/onboard_test.py`, the scenarios of `tools/onboard` and the
+3. `board`: `tests/board_test.py`, the Managers boundary against
+   `tools/demo-hofmistr` and `tools/hofmistr-answer`
+4. `manifest`: `tests/manifest_check.py`
+5. `symlinks`: no tracked symlink (git mode 120000); `tests/symlinks_test.py` covers it
+6. `shell`: `bash -n` and `shellcheck` on the bash scripts
+7. `onboard`: `tests/onboard_test.py`, the scenarios of `tools/onboard` and the
    shared verified download against `tools/demo-pohunek`
-7. `changelog`: `scripts/changelog check`
-8. `changelog-tests`: `tests/changelog_test.py`
-9. `qml`: `tests/qml_check.py`, only when `quickshell` and the Omarchy shell
-   exist; otherwise it is `not run`
+8. `changelog`: `scripts/changelog check`
+9. `changelog-tests`: `tests/changelog_test.py`
+10. `qml`: `tests/qml_check.py`, only when `quickshell` and the Omarchy shell
+    exist; otherwise it is `not run`
 
 CI runs the same set except `qml`, plus the `site` job. A change under `site/`
 also needs `cd site && bun test && bun run build` locally, and screenshots of
@@ -31,7 +33,8 @@ only for:
 
 - **Non-trivial pure logic** where a bug is silent and costly: owner state,
   Needs you ordering, grouping, badges, filters (`tests/model.test.js`);
-  `fetch.py` output against `tools/demo-pohunek`; the consent and
+  `fetch.py` output against `tools/demo-pohunek`; the board rows and answer
+  values (`tests/board_test.py`); the consent and
   verification order of `tools/onboard` (`tests/onboard_test.py`, against
   `tools/demo-pohunek` with a private `HOME` and local release fixtures); the changelog tool
   (`tests/changelog_test.py`).

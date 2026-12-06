@@ -136,6 +136,56 @@ needs you. This widget puts all of it in the bar you already look at:
 | <img src="docs/new.png" width="260" alt="New session form" /> | <img src="docs/help.png" width="260" alt="Help page" /> | <img src="docs/hosts.png" width="260" alt="Hosts page" /> |
 | **New session.** Host, project, agent, name, branch (a fresh worktree), first prompt. Long lists turn into a fuzzy search select. | **Help** (`?`). Every key in the panel and, most importantly, the ones inside an attached terminal. | **Hosts.** Every pohunek daemon you can reach, the network that carries them, and your Omarchy machines that do not run pohunek yet. |
 
+### Managers
+
+When `hofmistr` can open the board's owner socket, the panel lists the
+board's open questions and attention items in a **Managers** section below the
+sessions' Needs you. A question with a single choice, a confirm or a single-line
+text is answered in place. Answer opens `tools/hofmistr-answer` in Omarchy's floating
+terminal: it shows the exact JSON that will be sent and asks once before
+`hofmistr answer` writes. A question's board page opens with `xdg-open`, and
+**Open board** (or `b`) opens the board itself. A long question body is marked
+as clipped in the answer page, and a refused answer is shown with the board's
+own message in the terminal. A question holding a field or a choice option this
+build cannot read is answered on the board rather than with half a form.
+
+| | |
+|:-:|:-:|
+| <img src="docs/managers.png" width="260" alt="Managers section listing the board's questions and attention items" /> | <img src="docs/managers-answer.png" width="260" alt="Answer page for a question with a choice, a confirm and a text field" /> |
+| **Managers.** The board's questions and attention items, each with its kind and the manager that raised it; a row the panel can fill answers in place, a row it cannot is answered on the board. | **Answer.** Every field the board declared, the board's recommendation preselected, and the option's note; **Answer** stays off until the form fits, and **Open on board** is always there. |
+
+A short answer travels to the terminal as one hex word. A long answer does not:
+the panel hands the JSON to `tools/hofmistr-answer --prepare` on stdin, the tool
+writes it to a 0600 temporary file, and the terminal reads it with `--file`
+before piping it to `hofmistr answer --values -`. The board's text answer limit
+is 20,000 characters; at up to 4 UTF-8 bytes each that is 80,000 bytes, or
+160,000 hex characters, and Linux refuses one argument at 131,072 bytes. The
+hex path therefore stops at 65,536 hex (32,768 bytes; a 4,000-byte answer is
+8,000 hex). That is an argv limit, not a panel bug: the file path is what lets
+a longer board-legal answer through, and the tool removes the file after it
+reads it.
+
+The board address and the owner socket stay inside `hofmistr`; the widget never
+reads or stores them. Without `hofmistr`, or when the CLI reports the owner
+socket as another user's, the section is absent. When the board cannot
+be reached at all, the last list stays visible, dimmed and with its age, and
+answering is switched off; beside the age the header keeps the CLI's own reason,
+and the board read is given the CLI's own budget, so a busy board is not
+mistaken for an absent one. The board has its own read process, so a slow board
+never holds back the session list, and a failed read or a read whose rows all
+failed validation keeps the header with its reason and the count of dropped
+rows: a broken board never looks like a board with nothing pending.
+
+The section calls two owner verbs of the CLI:
+
+```bash
+hofmistr needs --json                              # {"ok":{"url":"http://127.0.0.1:8791","items":[...]}}
+hofmistr answer --question <q-id> --values - --json  # the answer JSON object on stdin
+```
+
+`hofmistrCommand` points the section at another binary; `tools/demo-hofmistr`
+serves synthetic board data for screenshots and trials.
+
 ### The bar icon
 
 <img src="docs/bar.png" width="300" alt="The bar with the pohunek icon: a cream plate with a cut-out prompt whose cursor is amber, and the number 2" />
@@ -190,7 +240,8 @@ they are:
 | <kbd>n</kbd> | new session | | <kbd>c</kbd> | clear filters |
 | <kbd>i</kbd> <kbd>d</kbd> <kbd>o</kbd> | details, diff, open Work link | | <kbd>H</kbd> | hosts |
 | <kbd>e</kbd> <kbd>g</kbd> | rename, move to group | | <kbd>r</kbd> | refresh |
-| <kbd>?</kbd> | help | | <kbd>Esc</kbd> | back, close |
+| <kbd>b</kbd> | open the board | | <kbd>?</kbd> | help |
+| <kbd>Esc</kbd> | back, close | | | |
 
 Everything works with the mouse as well.
 
@@ -250,6 +301,7 @@ themselves: the widget re-probes the network every ten minutes.
 | `idleThresholdSec` | `300` | an idle agent counts as Idle only after this |
 | `desktopNotifications` | `true` | notify when a session needs you |
 | `command` | `pohunek` | the pohunek CLI |
+| `hofmistrCommand` | `hofmistr` | the hofmistr CLI for the Managers section |
 
 Already using the pohunek desktop companion? Its `~/.config/pohunek/companion.toml`
 `[[hosts]]` and `tray.idle_threshold_secs` are read too.
@@ -270,6 +322,11 @@ IPC for your own bindings: `omarchy-shell pohunek.sessions toggle | newSession |
   when `gh` is signed in, its GitHub build attestation, then hands over to the
   release's own installer, which verifies its MANIFEST. Agent hooks are offered,
   never installed silently.
+- **The board goes through hofmistr.** The Managers section reads
+  `hofmistr needs --json` and answers through `tools/hofmistr-answer`; the
+  board address and the owner socket stay in the CLI. Board text is inert, ids
+  and the loopback URL are checked, and the answer reaches the terminal as hex,
+  never as shell text.
 - **Onboarding asks once.** `tools/onboard` shows the `pohunek setup --dry-run`
   plan, the agent homes for hooks (all unticked) and the assistant package it
   would install when setup cannot (checked against `SHA256SUMS`, the digest in

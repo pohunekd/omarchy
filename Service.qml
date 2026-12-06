@@ -22,6 +22,12 @@ Item {
     var c = String(settings && settings.command !== undefined ? settings.command : "pohunek").trim()
     return /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) ? c.replace(/^~(?=\/)/, Quickshell.env("HOME")) : "pohunek"
   }
+  // The Managers section's boundary: hofmistr owns the board address and the
+  // owner socket, so only its argv ever carries them.
+  readonly property string hofmistrCommand: {
+    var c = String(settings && settings.hofmistrCommand !== undefined ? settings.hofmistrCommand : "hofmistr").trim()
+    return /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) && c[0] !== "-" ? c.replace(/^~(?=\/)/, Quickshell.env("HOME")) : "hofmistr"
+  }
   readonly property string extraHosts: {
     var raw = String(settings && settings.hosts !== undefined ? settings.hosts : "")
     return raw.split(/[\s,]+/).filter(function(h) { return Model.validHost(h) && h !== "local" }).join(",")
@@ -53,6 +59,13 @@ Item {
   property var previousStates: null
   property int pollCount: 0
   readonly property int reachableHosts: hosts.filter(function(h) { return h.reachable }).length
+
+  // ---- Managers (board) ----
+  // The last good read stays listed, dimmed with its age, while the board
+  // cannot be reached. A missing hofmistr, or another user's board, hides the
+  // section.
+  property var board: ({ state: "missing", url: "", rows: [], more: 0, dropped: 0, readAt: 0, error: "", message: "" })
+  readonly property var boardSection: Model.boardSection(board)
 
   // ---- owner layout (view, collapsed sections, own groups, recent projects) ----
   readonly property string layoutPath: Quickshell.env("HOME") + "/.local/state/omarchy/pohunek-layout.json"
@@ -103,15 +116,30 @@ Item {
   // The `command` setting's own pattern.
   function validCommandPath(c) { return typeof c === "string" && /^[A-Za-z0-9._\/~+-]{1,256}$/.test(c) && c[0] !== "-" }
 
+  // A board text answer may hold 20,000 characters; at up to 4 UTF-8 bytes
+  // each that is 80,000 bytes, or 160,000 hex characters. Linux refuses one
+  // argv element at 131,072 bytes, so the board maximum cannot travel as hex.
+  // The safe argv ceiling is 65,536 hex (32,768 bytes); a 4,000-byte answer
+  // is 8,000 hex. Longer answers go through the tool's 0600-file path.
+  readonly property int answerArgvMaxHex: 65536
+  readonly property int answerFileMaxBytes: 200000
+
   // The helper scripts in tools/, each in Omarchy's floating terminal (the
   // one its own installers use). Only these names, and only arguments that
   // pass toolArgsValid, ever reach the command line.
-  readonly property var tools: ["install-pohunek", "setup-network", "distribute", "add-shortcuts", "doctor", "onboard"]
+  readonly property var tools: ["install-pohunek", "setup-network", "distribute", "add-shortcuts", "doctor", "onboard", "hofmistr-answer"]
   // onboard takes --launch-only, --undo, --mode automatic|guided, --agent
-  // <name> and --command <path>; the others at most one validated SSH target.
-  // No accepted value holds a quote or a space, so single quotes keep each one
-  // a single word.
+  // <name> and --command <path>; hofmistr-answer takes the command path, a
+  // question id and either the answer's UTF-8 hex or --prepare with the answer
+  // on stdin; the others at most one validated SSH target. No accepted value
+  // holds a quote or a space, so single quotes keep each one a single word.
   function toolArgsValid(name, args) {
+    if (name === "hofmistr-answer") {
+      if (args.length === 3 && args[0] === "--prepare")
+        return validCommandPath(args[1]) && Model.boardIdOk("question", args[2])
+      return args.length === 3 && validCommandPath(args[0]) && Model.boardIdOk("question", args[1]) &&
+        typeof args[2] === "string" && args[2].length <= root.answerArgvMaxHex && /^[0-9a-f]*$/.test(args[2])
+    }
     if (name !== "onboard") return args.length === 0 || (args.length === 1 && validSshTarget(args[0]))
     for (var i = 0; i < args.length; i++) {
       if (args[i] === "--launch-only" || args[i] === "--undo") continue
@@ -126,13 +154,27 @@ Item {
     var list = args === undefined || args === "" ? [] : (Array.isArray(args) ? args : [args])
     if (tools.indexOf(name) < 0 || !/^\/[A-Za-z0-9._\/-]+$/.test(pluginDir) || !toolArgsValid(name, list)) {
       say(t("msg.toolRefused", "%1 did not start: the plugin folder, the command setting or an argument holds characters a terminal command cannot carry").arg(name), true)
-      return
+      return false
     }
     var line
     if (name === "doctor") line = "'" + root.command.replace(/'/g, "") + "' doctor"
     else line = "'" + pluginDir + "/tools/" + name + "'"
     for (var i = 0; i < list.length; i++) line += " '" + list[i] + "'"
     Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", line])
+    return true
+  }
+  // The long-answer path: the JSON goes to the tool on stdin, so it never
+  // meets the argv limit. The tool writes a 0600 file and opens the terminal
+  // with only its short path.
+  function runToolStdin(name, args, input) {
+    var list = args === undefined || args === "" ? [] : (Array.isArray(args) ? args : [args])
+    if (tools.indexOf(name) < 0 || !/^\/[A-Za-z0-9._\/-]+$/.test(pluginDir) || !toolArgsValid(name, list)) {
+      say(t("msg.toolRefused", "%1 did not start: the plugin folder, the command setting or an argument holds characters a terminal command cannot carry").arg(name), true)
+      return false
+    }
+    answerInputProc.stdinText = String(input)
+    answerInputProc.begin([pluginDir + "/tools/" + name].concat(list))
+    return true
   }
 
   // The card runs nothing by itself: it opens tools/onboard, which shows
@@ -167,8 +209,12 @@ Item {
   signal attentionNeeded(var row)
 
   function refresh(refreshDiscovery) {
+    // The board has its own process: a board that accepts the connection and
+    // never replies may stretch its own read, but never the session poll.
+    refreshBoard()
     if (fetchProc.running) return
-    var argv = ["python3", "-I", pluginDir + "/fetch.py", "--bin", root.command]
+    var argv = ["python3", "-I", pluginDir + "/fetch.py", "--bin", root.command, "--hofmistr", root.hofmistrCommand,
+                "--no-board"]
     if (extraHosts !== "") argv.push("--hosts", extraHosts)
     if (discover) argv.push("--discover")
     if (refreshDiscovery) argv.push("--refresh-discovery")
@@ -177,13 +223,67 @@ Item {
     fetchProc.begin(argv)
   }
 
+  function refreshBoard() {
+    if (boardProc.running) return
+    boardProc.begin(["python3", "-I", pluginDir + "/fetch.py", "--board-only",
+                     "--hofmistr", root.hofmistrCommand])
+  }
+
+  // One board read lands here: an answer from the board's own process, or a
+  // snapshot that carried one. A missing hofmistr or another user's board
+  // clears the section; any other failure keeps the last rows and their age.
+  function applyBoard(b, readAt) {
+    if (!b || typeof b !== "object") return
+    var state = ["ok", "missing", "unauthorized", "unreachable", "error"].indexOf(b.state) >= 0 ? b.state : "error"
+    if (state === "ok") {
+      var rows = Model.boardRows(b)
+      board = { state: "ok", url: Model.boardBase(b.url), rows: rows, more: Number(b.more) || 0,
+                dropped: Model.boardDropped(b, rows), readAt: readAt, error: "", message: "" }
+    } else if (state === "missing" || state === "unauthorized") {
+      board = { state: state, url: "", rows: [], more: 0, dropped: 0, readAt: 0,
+                error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
+    } else {
+      board = { state: state, url: board.url, rows: board.rows, more: board.more, dropped: board.dropped,
+                readAt: board.readAt, error: Model.clip(b.error, 64), message: Model.clip(b.message, 240) }
+    }
+  }
+
+  // The board process has its own exit status and stdout: a crash or a
+  // non-JSON answer must become a visible error, not leave the last board
+  // looking fresh. The code is kept for the reason line and the tests.
+  function applyBoardProcess(out, code) {
+    if (code !== 0) {
+      applyBoard({ state: "error", error: "exit_" + code,
+                   message: "the board read exited with code " + code }, Date.now())
+      return
+    }
+    var doc = null
+    try { doc = JSON.parse(out) } catch (e) {
+      applyBoard({ state: "error", error: "invalid_json",
+                   message: "the board read returned invalid JSON" }, Date.now())
+      return
+    }
+    if (doc && !Array.isArray(doc.board) && doc.board && typeof doc.board === "object") {
+      applyBoard(doc.board, Date.now())
+      return
+    }
+    applyBoard({ state: "error", error: "invalid_envelope",
+                 message: "the board read had no board block" }, Date.now())
+  }
+
   function applySnapshot(out, code) {
     loaded = true
-    if (code === 127) { installed = false; hosts = []; rows = []; counts = Model.summary([], false, 0); return }
+    if (code === 127) {
+      // The board has its own process and its own missing/error states; a
+      // missing pohunek must not clear the last board read.
+      installed = false; hosts = []; rows = []; counts = Model.summary([], false, 0)
+      return
+    }
     var snap
     try { snap = JSON.parse(out) } catch (e) { return }
     if (!snap || !Array.isArray(snap.hosts)) return
     installed = true
+    var t0 = Date.now()
     if (snap.machines !== undefined) {
       machinesLoaded = true
       machines = Array.isArray(snap.machines) ? snap.machines.filter(function(m) { return m && validSshTarget(m.target) })
@@ -208,10 +308,12 @@ Item {
                   latencyMs: h.latencyMs || 0, count: sessions.length, local: !!h.local,
                   endedOmitted: h.endedOmitted || 0 })
     }
+    // A snapshot without a board block leaves the last read alone: the
+    // session poll asks with --no-board and the board arrives on its own.
+    if (snap.board && typeof snap.board === "object") applyBoard(snap.board, t0)
     for (var t in lastGood) if (!good[t] && lastGood[t]) good[t] = lastGood[t]
     lastGood = good
 
-    var t0 = Date.now()
     var all = []
     for (var m = 0; m < merged.length; m++)
       for (var k = 0; k < merged[m].sessions.length; k++)
@@ -323,6 +425,35 @@ Item {
 
   function openLink(row) {
     if (row && /^https?:\/\/[^\s]+$/.test(row.workUrl || "")) Quickshell.execDetached(["xdg-open", row.workUrl])
+  }
+
+  // The board stays on loopback; a question's deep link is built only from a
+  // validated base URL and a checked question id.
+  function openBoard(item) {
+    var base = Model.boardBase(board.url)
+    if (base === "") return
+    var target = base + "/"
+    if (item && item.kind === "question" && Model.boardIdOk("question", item.id))
+      target = base + "/#question=" + item.id
+    Quickshell.execDetached(["xdg-open", target])
+  }
+
+  // The dialog builds the exact values; the tool shows them once and asks
+  // before hofmistr writes. Short answers travel as hex; a long answer goes
+  // through a 0600 file so it never meets the 131,072-byte argv limit.
+  function answerBoard(item, inputs) {
+    if (!item || board.state !== "ok" || item.stale === true) return false
+    var built = Model.boardValues(item, inputs)
+    if (!built.ok) {
+      say(built.reason === "incomplete" ? t("board.incomplete", "Fill in the required fields") : t("board.invalid", "The answer does not fit its field"), true)
+      return false
+    }
+    var doc = JSON.stringify(built.values)
+    var hex = Model.utf8Hex(doc)
+    if (hex.length > root.answerFileMaxBytes * 2) { say(t("board.tooLong", "The answer is too long to send from the panel"), true); return false }
+    if (hex.length <= root.answerArgvMaxHex)
+      return runTool("hofmistr-answer", [root.hofmistrCommand, item.id, hex])
+    return runToolStdin("hofmistr-answer", ["--prepare", root.hofmistrCommand, item.id], doc)
   }
 
   function assistant(host) {
@@ -551,6 +682,19 @@ Item {
   CliProcess {
     id: fetchProc
     onFinished: function(out, code) { root.applySnapshot(out, code) }
+  }
+
+  CliProcess {
+    id: boardProc
+    objectName: "boardProc"
+    onFinished: function(out, code) { root.applyBoardProcess(out, code) }
+  }
+
+  CliProcess {
+    id: answerInputProc
+    onFinished: function(out, code) {
+      if (code !== 0) root.say(t("board.prepareFailed", "Could not open the answer terminal. Open the question on the board instead."), true)
+    }
   }
 
   CliProcess {

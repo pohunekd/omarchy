@@ -28,6 +28,7 @@
       "discover": true,
       "idleThresholdSec": 300,
       "command": "pohunek",
+      "hofmistrCommand": "hofmistr",
       "desktopNotifications": true
     },
     "schema": [
@@ -66,6 +67,12 @@
         "type": "string",
         "label": "pohunek binary",
         "defaultValue": "pohunek"
+      },
+      {
+        "key": "hofmistrCommand",
+        "type": "string",
+        "label": "hofmistr binary (Managers section)",
+        "defaultValue": "hofmistr"
       },
       {
         "key": "desktopNotifications",

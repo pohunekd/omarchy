@@ -15,10 +15,18 @@ passed on, bounded and stripped of control and bidi-format characters. A host
 that fails is reported with its error code and keeps no rows here; the widget
 keeps its last rows dimmed.
 
+The same run asks `hofmistr needs --json` for the owner's open questions and
+attention items. The hofmistr CLI is the only boundary: it owns the board
+address and the owner socket the answer goes through, and its answer is bounded
+and sanitized here before any of it reaches QML. A missing hofmistr, or a board
+socket this user may not open, is reported as such so the panel hides the
+section instead of showing an error.
+
 Reads only; never changes a session. Exit 127 when the pohunek binary is
 missing, so the widget can tell "not installed" from "daemon down".
 """
 import argparse, concurrent.futures, json, os, re, shutil, subprocess, sys, time
+import urllib.parse
 
 try:
     import tomllib
@@ -33,6 +41,28 @@ MAX_ENDED_PER_HOST = 150
 MAX_NOTIFICATIONS_PER_HOST = 100
 MAX_HOSTS = 32
 MAX_OUTPUT = 32 * 1024 * 1024
+
+# The Managers section reads one bounded needs collection from hofmistr. The
+# board is untrusted input: every shown string is cleaned, every id must match
+# its kind's shape, and the board URL must stay loopback.
+BOARD_MAX_ITEMS = 200
+BOARD_MAX_ROWS_SCANNED = 2000
+BOARD_MAX_FIELDS = 16
+BOARD_MAX_OPTIONS = 64
+# The board takes an option value up to its form_label_max (500 by default) and
+# a plain-string option carries the whole sentence, so a value at that length is
+# a real option and not a reason to drop it.
+BOARD_OPTION_VALUE_MAX = 500
+BOARD_ID_PREFIX = {"question": "q", "request": "rq", "run": "x", "backlog": "b"}
+BOARD_ID_RE = {kind: re.compile("^" + prefix + r"-[0-9a-f]{1,64}$") for kind, prefix in BOARD_ID_PREFIX.items()}
+BOARD_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+BOARD_UNSAFE_FIELD_NAMES = {"__proto__", "constructor", "prototype"}
+BOARD_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# hofmistr waits 15 s for the board before it reports its own reason
+# (crates/connector/config/owner-cli.json). Cutting it sooner would call a
+# busy board unreachable and drop the board's words, so the read gets that
+# budget plus a margin; --board-timeout raises it with the CLI's own.
+BOARD_READ_TIMEOUT_S = 20.0
 
 
 def clean(value, limit=200):
@@ -238,16 +268,184 @@ def overlay_provider():
     return providers[0] if isinstance(providers, list) and providers and providers[0] in ("netbird", "tailscale") else "unknown"
 
 
+def board_url(value):
+    """The board base URL, only when it is a plain loopback http(s) address."""
+    if not isinstance(value, str) or len(value) > 2048:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return ""
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or host not in BOARD_LOOPBACK_HOSTS:
+        return ""
+    if port is None or parts.username or parts.password or parts.query or parts.fragment:
+        return ""
+    if parts.path not in ("", "/"):
+        return ""
+    shown = "[" + host + "]" if ":" in host else host
+    return f"{parts.scheme}://{shown}:{port}"
+
+
+def board_value(value, limit=BOARD_OPTION_VALUE_MAX):
+    """An exact board value: no control or bidi characters, bounded length."""
+    return isinstance(value, str) and 0 < len(value) <= limit and FORMAT_CHARS.search(value) is None
+
+
+def slim_board_field(raw):
+    if not isinstance(raw, dict):
+        return None
+    name = raw.get("name")
+    if not isinstance(name, str) or not BOARD_FIELD_NAME_RE.match(name) or name in BOARD_UNSAFE_FIELD_NAMES:
+        return None
+    field = {"name": name, "label": clean(raw.get("label"), 80), "required": raw.get("required") is not False,
+             "type": "unsupported"}
+    kind = raw.get("type")
+    if kind == "boolean":
+        field["type"] = "boolean"
+    elif kind == "text":
+        field["type"] = "text"
+        field["multiline"] = raw.get("multiline") is True
+        limit = raw.get("maxLength")
+        field["maxLength"] = limit if isinstance(limit, int) and not isinstance(limit, bool) and 0 < limit <= 100000 else 0
+    elif kind == "choice":
+        options = []
+        listed = raw.get("options") if isinstance(raw.get("options"), list) else []
+        unreadable = len(listed) > BOARD_MAX_OPTIONS
+        for option in listed[:BOARD_MAX_OPTIONS]:
+            if not isinstance(option, dict) or not board_value(option.get("value")):
+                unreadable = True
+                continue
+            options.append({"value": option["value"], "label": clean(option.get("label"), 80),
+                            "note": clean(option.get("note"), 200)})
+        # A partial option list would offer the owner a choice the board never
+        # asked, so a field with any unreadable or left-out option stays off the
+        # answer page and is answered on the board itself.
+        if options and not unreadable:
+            field["type"] = "choice"
+            field["multiple"] = raw.get("multiple") is True
+            field["options"] = options
+            # A recommendation must match an option value exactly, so it is not
+            # cleaned (the board's own token rules apply instead).
+            recommended = raw.get("recommended")
+            field["recommended"] = recommended if board_value(recommended) else ""
+            field["why"] = clean(raw.get("why"), 300)
+    return field
+
+
+def slim_board_item(raw, order):
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("type")
+    # A JSON object or array is not a board kind: looking it up in the map
+    # raises TypeError and would take the whole read down with it.
+    if not isinstance(kind, str):
+        return None
+    pattern = BOARD_ID_RE.get(kind)
+    ident = raw.get("id")
+    if not pattern or not isinstance(ident, str) or not pattern.match(ident):
+        return None
+    question = raw.get("question") if isinstance(raw.get("question"), dict) else {}
+    request = raw.get("request") if isinstance(raw.get("request"), dict) else {}
+    run = raw.get("run") if isinstance(raw.get("run"), dict) else {}
+    item = raw.get("item") if isinstance(raw.get("item"), dict) else {}
+    # The words below come from the nested row while the answer goes to the
+    # outer id: a board whose nested id disagrees could show one question and
+    # answer another, so the row is dropped instead.
+    for nested in (question, request, run, item):
+        if "id" in nested and nested["id"] != ident:
+            return None
+    title = body = detail = grant = ""
+    body_clipped = False
+    fields_complete = True
+    fields = []
+    if kind == "question":
+        title = question.get("title")
+        body = question.get("body")
+        body_clipped = isinstance(body, str) and len(clean(body, 100000)) > 4000
+        detail = question.get("manager") or raw.get("manager")
+        grant = question.get("grant_scope")
+        schema = raw.get("schema") if isinstance(raw.get("schema"), dict) else {}
+        listed = schema.get("fields") if isinstance(schema.get("fields"), list) else []
+        seen = set()
+        for entry in listed[:BOARD_MAX_FIELDS]:
+            field = slim_board_field(entry)
+            if field and field["name"] not in seen:
+                seen.add(field["name"])
+                fields.append(field)
+            else:
+                fields_complete = False
+        if len(listed) > BOARD_MAX_FIELDS:
+            fields_complete = False
+    elif kind == "request":
+        title = request.get("title")
+        detail = request.get("to_manager")
+    elif kind == "run":
+        title = raw.get("title") or run.get("error")
+    elif kind == "backlog":
+        title = item.get("title")
+        detail = item.get("manager")
+    return {"type": kind, "id": ident, "order": order, "title": clean(title, 240),
+            "detail": clean(detail, 80), "body": clean(body, 4000) if kind == "question" else "",
+            "bodyClipped": body_clipped,
+            "grantScope": clean(grant, 80) if kind == "question" else "", "fields": fields,
+            "fieldsComplete": fields_complete}
+
+
+def board_snapshot(command, timeout):
+    """The owner's needs, as the hofmistr CLI reports them."""
+    binary = shutil.which(os.path.expanduser(command)) if command else None
+    if not binary:
+        return {"state": "missing", "dropped": 0}
+    ok, code, message = run([binary, "needs", "--json"], timeout)
+    if ok is None:
+        # The board's socket refuses this user: the board is another user's.
+        if code == "unauthorized":
+            state = "unauthorized"
+        elif code in ("timeout", "transport", "unreachable", "spawn_failed", "too_large"):
+            state = "unreachable"
+        else:
+            state = "error"
+        return {"state": state, "error": code, "message": message, "dropped": 0}
+    if not isinstance(ok, dict) or not isinstance(ok.get("items"), list):
+        return {"state": "error", "error": "invalid_envelope", "message": "", "dropped": 0}
+    scanned = ok["items"][:BOARD_MAX_ROWS_SCANNED]
+    found = []
+    for order, raw in enumerate(scanned):
+        entry = slim_board_item(raw, order)
+        if entry:
+            found.append(entry)
+    # A row that fails the id, shape or nested-id checks is dropped here. The
+    # count travels with the read so a board whose whole list failed validation
+    # cannot look like a board with nothing to ask.
+    return {"state": "ok", "url": board_url(ok.get("url")), "items": found[:BOARD_MAX_ITEMS],
+            "more": max(0, len(found) - BOARD_MAX_ITEMS), "dropped": len(scanned) - len(found),
+            "error": "", "message": ""}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", default="pohunek")
+    parser.add_argument("--hofmistr", default="hofmistr", help="hofmistr CLI for the Managers section")
+    parser.add_argument("--no-board", action="store_true", help="skip the hofmistr needs read")
+    parser.add_argument("--board-only", action="store_true",
+                        help="print only the hofmistr needs read, so a slow board cannot hold back the hosts")
     parser.add_argument("--hosts", default="", help="comma separated extra host targets")
     parser.add_argument("--discover", action="store_true", help="add reachable pohunek peers of the overlay")
     parser.add_argument("--refresh-discovery", action="store_true", help="re-probe the overlay instead of the cache")
     parser.add_argument("--timeout", type=float, default=8.0)
+    parser.add_argument("--board-timeout", type=float, default=0.0,
+                        help="budget in seconds for the board read (default: the CLI's own budget and a margin)")
     parser.add_argument("--machines", action="store_true", help="include herdr machines and the overlay")
     parser.add_argument("--form", default="", help="print agents and projects of one host instead")
     args = parser.parse_args()
+    board_timeout = args.board_timeout or max(args.timeout, BOARD_READ_TIMEOUT_S)
+
+    if args.board_only:
+        board = {"state": "missing", "dropped": 0} if args.no_board else board_snapshot(args.hofmistr, board_timeout)
+        print(json.dumps({"board": board}, separators=(",", ":")))
+        return 0
 
     binary = shutil.which(os.path.expanduser(args.bin))
     if not binary:
@@ -289,20 +487,28 @@ def main():
     if not hosts[0]["label"]:
         hosts[0]["label"] = clean(os.uname().nodename.split(".")[0], 40) or "local"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(hosts))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(hosts) + 1)) as pool:
+        board_future = None if args.no_board else pool.submit(board_snapshot, args.hofmistr, board_timeout)
         results = list(pool.map(lambda h: fetch_host(binary, h, args.timeout), hosts))
+        board = board_future.result() if board_future else None
 
     extra = {}
     if args.machines:
         extra = {"machines": herdr_machines(5), "overlay": overlay_provider()}
 
-    print(json.dumps({
+    snapshot = {
         **extra,
         "installed": True,
         "generatedAt": int(time.time() * 1000),
         "idleThresholdSecs": idle_threshold,
         "hosts": results,
-    }, separators=(",", ":")))
+    }
+    # --no-board omits the block instead of reporting the board missing: the
+    # caller (Service.qml) keeps the last read and asks for the board in its
+    # own process.
+    if board is not None:
+        snapshot["board"] = board
+    print(json.dumps(snapshot, separators=(",", ":")))
     return 0
 
 

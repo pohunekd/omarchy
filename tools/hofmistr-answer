@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Answer one board question through the hofmistr CLI, from the panel's answer
+# form. Short answers travel as UTF-8 hex, so no board or owner text ever
+# reaches this shell line. A board text answer may hold 20,000 characters; at
+# up to 4 UTF-8 bytes each that is 80,000 bytes, or 160,000 hex characters.
+# Linux refuses one argv element at 131,072 bytes, so the board maximum cannot
+# travel as hex. The safe argv ceiling is 65,536 hex (32,768 bytes); a
+# 4,000-byte answer is 8,000 hex. Longer answers go through a 0600 file
+# prepared by --prepare; the board's own `--values -` stdin path then carries
+# them. Shows the exact JSON that will be sent, asks once, and pipes it to
+# hofmistr on stdin.
+#
+# usage:
+#   hofmistr-answer <hofmistr-command> <question-id> <utf8-hex-json>
+#   hofmistr-answer <hofmistr-command> <question-id> --file <path>
+#   hofmistr-answer --prepare <hofmistr-command> <question-id>   # JSON on stdin
+set -euo pipefail
+
+max_hex=65536
+max_file_bytes=200000
+usage="usage: hofmistr-answer <hofmistr-command> <question-id> <utf8-hex-json> | <hofmistr-command> <question-id> --file <path> | --prepare <hofmistr-command> <question-id>"
+die() { printf 'hofmistr-answer: %s\n' "$1" >&2; exit 2; }
+
+mode=""
+bin=""
+qid=""
+hex=""
+file=""
+
+case "$#" in
+  3)
+    if [ "$1" = "--prepare" ]; then
+      mode=prepare
+      bin=$2
+      qid=$3
+    else
+      mode=hex
+      bin=$1
+      qid=$2
+      hex=$3
+    fi
+    ;;
+  4)
+    [ "$3" = "--file" ] || die "$usage"
+    mode=file
+    bin=$1
+    qid=$2
+    file=$4
+    ;;
+  *) die "$usage" ;;
+esac
+
+[[ $bin =~ ^[A-Za-z0-9._/~+-]{1,256}$ ]] || die "the hofmistr command holds characters this tool cannot run"
+[ "${bin:0:1}" != "-" ] || die "the hofmistr command cannot start with a dash"
+[[ $qid =~ ^q-[0-9a-f]{1,64}$ ]] || die "the question id is malformed"
+
+# The preview is JSON with control and non-ASCII characters escaped, so a
+# hostile board value cannot paint the terminal.
+normalize_json() {
+  python3 -I -c '
+import json, sys
+try:
+    doc = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+except (ValueError, UnicodeDecodeError):
+    sys.exit(2)
+if not isinstance(doc, dict):
+    sys.exit(2)
+print(json.dumps(doc, ensure_ascii=True, indent=2))
+'
+}
+
+# The file keeps UTF-8, so a 20,000-character answer of 4-byte characters is
+# still 80,000 bytes instead of the much larger escaped preview. The terminal
+# escapes it for display and for the CLI.
+compact_json() {
+  python3 -I -c '
+import json, sys
+try:
+    doc = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+except (ValueError, UnicodeDecodeError):
+    sys.exit(2)
+if not isinstance(doc, dict):
+    sys.exit(2)
+print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+'
+}
+
+# Only a file this tool created is removed. A path the caller supplied is
+# left alone unless it sits in the private hofmistr-answer.* directory.
+cleanup_file() {
+  [ -n "${file:-}" ] || return 0
+  local dir
+  dir="$(dirname -- "$file")"
+  case "$(basename -- "$dir")" in
+    hofmistr-answer.*)
+      rm -f -- "$file"
+      rmdir --ignore-fail-on-non-empty -- "$dir" 2>/dev/null || true
+      ;;
+  esac
+}
+
+case "$mode" in
+  hex)
+    [[ $hex =~ ^([0-9a-f]{2})*$ ]] || die "the answer is not hex"
+    [ "${#hex}" -le "$max_hex" ] || die "the answer is too long for the command line"
+    values="$(python3 -I - "$hex" <<'PY'
+import json, sys
+try:
+    doc = json.loads(bytes.fromhex(sys.argv[1]).decode("utf-8"))
+except (ValueError, UnicodeDecodeError):
+    sys.exit(2)
+if not isinstance(doc, dict):
+    sys.exit(2)
+print(json.dumps(doc, ensure_ascii=True, indent=2))
+PY
+)" || die "the answer is not a JSON object"
+    ;;
+  file)
+    [[ $file =~ ^/[A-Za-z0-9._/~+-]{1,512}$ ]] || die "the answer file path is malformed"
+    case "$file" in *..*) die "the answer file path is malformed" ;; esac
+    [ -f "$file" ] && [ ! -L "$file" ] || die "the answer file is not a regular file"
+    trap cleanup_file EXIT
+    bytes="$(wc -c < "$file" | tr -d ' ')"
+    [ "$bytes" -le "$max_file_bytes" ] || die "the answer is too long"
+    values="$(normalize_json < "$file")" || die "the answer is not a JSON object"
+    ;;
+  prepare)
+    payload="$(cat)"
+    bytes="$(printf '%s' "$payload" | wc -c | tr -d ' ')"
+    [ "$bytes" -le "$max_file_bytes" ] || die "the answer is too long"
+    values="$(printf '%s' "$payload" | compact_json)" || die "the answer is not a JSON object"
+    umask 077
+    tmpdir="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hofmistr-answer.XXXXXX")" || die "could not make a private answer file"
+    chmod 700 "$tmpdir"
+    file="$tmpdir/answer.json"
+    printf '%s\n' "$values" > "$file"
+    chmod 600 "$file"
+    self="$(cd "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
+    line="'$self' '$bin' '$qid' --file '$file'"
+    command -v omarchy-launch-floating-terminal-with-presentation >/dev/null 2>&1 ||
+      { rm -rf -- "$tmpdir"; die "omarchy-launch-floating-terminal-with-presentation is not installed"; }
+    if ! omarchy-launch-floating-terminal-with-presentation "$line" >/dev/null 2>&1; then
+      rm -rf -- "$tmpdir"
+      die "could not open the answer terminal"
+    fi
+    exit 0
+    ;;
+  *) die "$usage" ;;
+esac
+
+printf 'Answer to %s:\n%s\n' "$qid" "$values"
+printf 'Send it to the board? [y/N] '
+reply=""
+read -r reply || true
+case $reply in
+  y|Y|yes|YES) ;;
+  *) printf 'Cancelled; nothing was sent.\n'; exit 0 ;;
+esac
+
+set +e
+reply_json="$(printf '%s' "$values" | "$bin" answer --question "$qid" --values - --json)"
+status=$?
+set -e
+printf '%s\n' "$reply_json"
+if [ "$status" -ne 0 ]; then
+  message="$(printf '%s' "$reply_json" | python3 -I -c '
+import json, sys
+try:
+    err = json.load(sys.stdin).get("err") or {}
+except Exception:
+    sys.exit(0)
+code = err.get("code") or ""
+msg = err.get("msg") or ""
+if msg:
+    print((code + ": " if code else "") + msg)
+' 2>/dev/null || true)"
+  [ -n "$message" ] || message="exit status $status"
+  printf 'The board refused the answer: %s\n' "$message" >&2
+fi
+exit "$status"
